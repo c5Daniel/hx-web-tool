@@ -15,6 +15,21 @@ export const FACTORY_RESET_LV1_CODE = 0x5cc5; // netcfg + modbus id + password (
 export const FACTORY_RESET_LV2_CODE = 0xc55c; // Lv1 + SN / Model / SKU + BLE passkey
 export const ENGMODE_VALID_MS = 5 * 60 * 1000;
 
+// ---- OTA (ttool ota.py, docs/OTA_HOST_GUIDE.md) ---------------------------------
+// Unicast FC06 0xD000 = 0xAA55 (login + engmode): reboot into MCUboot serial
+// recovery on the host UART. Broadcast 0xD000 = <id>: every other station drops
+// all frames (bus mute, 10 min auto-release); broadcast 0x0000 releases.
+export const DFU_CTRL_ADDR = 0xd000;
+export const BUS_MUTE_RELEASE_CODE = 0x0000;
+export const BUS_MUTE_REPEATS = 3; // broadcasts carry no ACK; repeat to cover a lost frame
+export const BUS_MUTE_TIMEOUT_MIN = 10;
+/** CONFIG_MCUBOOT_SERIAL_DIRECT_IMAGE_UPLOAD: image number 2 -> the secondary slot. */
+export const OTA_IMAGE_NUMBER = 2;
+/** mcuboot_secondary in pm_static.yml. */
+export const MCUBOOT_SLOT_SIZE = 0xe1000;
+/** MCUboot serial recovery always runs at this rate, whatever 0xC357 says. */
+export const MCUBOOT_BAUD = 115200;
+
 // ---- system info block (FC 0x04, 0xEA60..0xEA7D in one read) ------------------
 export const SYSINFO_ADDR = 0xea60;
 export const SYSINFO_WORDS = 30;

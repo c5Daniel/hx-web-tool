@@ -141,4 +141,46 @@ npm test        # vitest (codec, CRC frames from USER_MANUAL, mock-device flows,
 npm run build   # tsc && vite build
 ```
 
-Not in v1: OTA / DFU / bus-mute (needs a browser-side mcumgr SMP client).
+Not ported: ttool's stand-alone `dfu` / `bus-mute` / `bus-release` commands
+(OTA does both internally).
+
+## OTA (firmware update tab) — ttool `ota`
+
+`utils/ops/ota.ts` is `ota.py run_ota()`; the `nrfutil mcu-manager serial`
+half is `utils/smp.ts`, a minimal SMP client over MCUboot's serial-recovery
+console framing, on the same `ByteLink` (`OpContext.link`). Supporting
+modules, all plain TypeScript: `utils/cbor.ts` (just the CBOR SMP needs,
+including zcbor's indefinite-length containers) and `utils/mcuImage.ts`
+(parses `zephyr.signed.bin`, recomputes its SHA-512). Device facts come from
+the firmware repo's MCUboot build (`sysbuild/mcuboot.conf`, `boot_serial.c`),
+keep them in step:
+
+- Lines are marker (`06 09` first, `04 14` after) + base64 + `\n`, **at most
+  128 B including marker and newline**, each line decoded on its own — so 124
+  base64 chars per line. Packet = `[len BE][8-byte header][CBOR][CRC16-XMODEM BE]`,
+  at most 1024 B decoded; uploads send 512 B of image per request.
+- Image number **2** (direct image upload → secondary slot), hash **SHA-512**
+  (64 B, `image-test` refuses any other length), recovery always at
+  **115200**, no `echo` command (probe with image-list), no timeout.
+- `tests/fakeMcuboot.ts` simulates the gateway (Modbus slave, then recovery
+  parsed line by line the way the C code does); `tests/ota.test.ts` runs the
+  whole flow against it.
+
+Deliberate differences from ttool:
+
+- The image hash is taken from the file's TLV, and the upload only counts when
+  the device lists **that** hash for slot 1 (ttool regex-scrapes image-list
+  text). A file that is not a signed MCUboot image, or whose hash does not
+  match its contents, is refused before anything is sent.
+- One upload request is re-sent up to 3 times after a lost or corrupted reply
+  (uploads are offset-based, so a re-send is harmless; nrfutil retries too).
+  This is the one place the "no automatic retry" rule does not apply.
+- The local port follows the rate: recovery is entered at the session rate,
+  switched to 115200 for SMP, and switched back for the bus-mute release and
+  the post-reset Modbus check (the app comes back at its stored host rate).
+- A missing reply to the SMP `reset` is a warning, not a failure (the test
+  mark is already stored); an unchanged `0xEA6B` afterwards is reported as a
+  warning (ttool exits 1), since versions are frozen and same-version
+  re-flashes are common.
+- SMP frames are not logged one by one (an upload is ~550 requests against a
+  500-entry log); the log gets stages and every 10 %.

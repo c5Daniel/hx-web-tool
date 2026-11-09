@@ -8,6 +8,7 @@ import { DashboardPanel } from './components/panels/DashboardPanel';
 import { FactoryPanel } from './components/panels/FactoryPanel';
 import { LinkPanel } from './components/panels/LinkPanel';
 import { LoraPanel } from './components/panels/LoraPanel';
+import { OtaPanel } from './components/panels/OtaPanel';
 import { PassthroughPanel } from './components/panels/PassthroughPanel';
 import { ToolsPanel } from './components/panels/ToolsPanel';
 import { useGateway } from './hooks/useGateway';
@@ -16,7 +17,7 @@ import { Tab } from './types';
 import { Dashboard } from './utils/ops/info';
 import { isSerialSupported } from './utils/serialTransport';
 
-const TABS: Tab[] = ['dashboard', 'link', 'config', 'lora', 'passthrough', 'factory', 'tools'];
+const TABS: Tab[] = ['dashboard', 'link', 'config', 'lora', 'passthrough', 'factory', 'ota', 'tools'];
 const TAB_KEY = 'hx-tab';
 
 function loadTab(): Tab {
@@ -95,6 +96,7 @@ export default function App() {
           {tab === 'lora' && <LoraPanel gw={gw} />}
           {tab === 'passthrough' && <PassthroughPanel gw={gw} />}
           {tab === 'factory' && <FactoryPanel gw={gw} />}
+          {tab === 'ota' && <OtaPanel gw={gw} />}
           {tab === 'tools' && <ToolsPanel gw={gw} imsi={dashboard?.ntn.imsi ?? ''} />}
         </main>
 

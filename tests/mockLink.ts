@@ -80,6 +80,7 @@ export class MockLink implements ByteLink {
 export function opContext(link: ByteLink, sessions: SessionPatch[] = [], logs: string[] = []): OpContext {
   return {
     client: new ModbusClient(link),
+    link,
     setLocalBaud: async () => {},
     localBaud: () => 115200,
     password: new Uint8Array(8),

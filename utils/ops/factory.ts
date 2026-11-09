@@ -28,7 +28,7 @@ import {
   RESET_CTRL_ADDR,
   SN_ADDR,
 } from '../registers';
-import { enableEngmode, login, mismatch, OpContext, sleep } from './context';
+import { enableEngmode, login, markRebooted, mismatch, OpContext, sleep } from './context';
 import { readNetcfgFields } from './config';
 
 async function readVersion(ctx: OpContext): Promise<string> {
@@ -41,11 +41,6 @@ async function readIdentity(ctx: OpContext, mode: 'sn' | 'imsi'): Promise<string
       ? await ctx.client.readInput(SN_ADDR, 6, 'verify SN')
       : await ctx.client.readInput(IMSI_ADDR, 8, 'verify IMSI');
   return wordsToString(words);
-}
-
-/** A rebooting device forgets the unlock and engineering mode. */
-function markRebooted(ctx: OpContext): void {
-  ctx.session({ unlocked: false, engmodeAt: null, passthrough: null });
 }
 
 // ---- provision ------------------------------------------------------------------------

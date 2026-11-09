@@ -196,6 +196,7 @@ export function useGateway() {
       if (!opts.background) addLog('SYS', `▶ ${label}`);
       const ctx: OpContext = {
         client: clientRef.current!,
+        link: transportRef.current,
         setLocalBaud: (b) => transportRef.current.setBaud(b),
         localBaud: () => transportRef.current.baud,
         password,

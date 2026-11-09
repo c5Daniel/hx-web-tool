@@ -36,6 +36,7 @@ Hestia NTN Dongle 的瀏覽器版 Host 工具——把 `ttool/`（Python CLI）�
 | LoRa | `lora "AT…" --read` / `lora --poll` / `--poll-reply` / `lora --status` / `lora-interval` |
 | 透傳 | `passthrough enter/exit/fwver/term`（終端機在瀏覽器內） |
 | 工廠 | `provision [--ble-passkey]` / `ble-passkey` / `set-id` / `assign-id` / `reset` / `factory-reset [--wipe-identity]` |
+| 韌體更新 | `ota zephyr.signed.bin [--skip-enter] [--mute-bus]` |
 | 工具 | 任意 FC 0x03/0x04 讀取（`dlcmd-encode` 卡片暫時隱藏，程式與測試保留：`ToolsPanel.tsx` 的 `SHOW_DLCMD_CARD`） |
 
 工廠分頁另有「藍牙配對 passkey (0xFFD3)」：讀取／寫入標籤上的 6 位數 passkey（對應 ttool `ble-passkey`，
@@ -43,7 +44,9 @@ Hestia NTN Dongle 的瀏覽器版 Host 工具——把 `ttool/`（Python CLI）�
 設定分頁的「藍牙開關 (0xFFD5)」對應 ttool `ble`：裝置每次開機只廣播 10 分鐘，沒有手機配對就停止，
 這裡可以重新開放 10 分鐘、開到下次開機不倒數，或立即關閉（只需登入，不持久化）。
 
-**v1 不含**：`ota` / `dfu` / `bus-mute`（需要瀏覽器端的 mcumgr SMP，排在下一階段；目前請用 ttool）。
+韌體更新分頁對應 ttool `ota [--skip-enter] [--mute-bus]`：瀏覽器內建 mcumgr SMP（`utils/smp.ts`），
+不需要 nrfutil。只收 `zephyr.signed.bin`，上傳前檢查 MCUboot 標頭與 SHA-512。
+獨立的 `dfu` / `bus-mute` / `bus-release` 命令仍只有 ttool 有。
 
 ## 藍牙狀態頁（手機）
 

@@ -5,6 +5,7 @@
 import { ModbusClient } from '../modbusRtu';
 import { Log, passwordLogin } from '../ntnCodec';
 import { ENABLE_CODE, ENGMODE_ADDR } from '../registers';
+import type { ByteLink } from '../serialTransport';
 
 export type PassthroughTarget = 'ntn' | 'lora';
 
@@ -20,7 +21,7 @@ export interface SessionPatch {
 
 export interface ConfirmRequest {
   /** UI message id (i18n `confirm.<key>.title` / `.body`); title/message are the English fallback. */
-  key?: 'fr.lv1' | 'fr.lv2';
+  key?: 'fr.lv1' | 'fr.lv2' | 'ota' | 'ota.skip';
   vars?: Record<string, string>;
   title: string;
   message: string;
@@ -30,6 +31,8 @@ export interface ConfirmRequest {
 
 export interface OpContext {
   client: ModbusClient;
+  /** The raw byte link under the client, for a protocol that is not Modbus (OTA's SMP). Never use it while the client is mid-transaction. */
+  link: ByteLink;
   /** The local serial port's rate, re-timed when the device's host rate changes. */
   setLocalBaud(baud: number): Promise<void>;
   localBaud(): number;
@@ -77,6 +80,11 @@ export async function login(ctx: OpContext, password: Uint8Array = ctx.password)
 export async function enableEngmode(ctx: OpContext): Promise<void> {
   await ctx.client.writeSingle(ENGMODE_ADDR, ENABLE_CODE, 'engineering mode 0xFFD0');
   ctx.session({ engmodeAt: Date.now() });
+}
+
+/** A rebooting device forgets the unlock, engineering mode and the passthrough bridge. */
+export function markRebooted(ctx: OpContext): void {
+  ctx.session({ unlocked: false, engmodeAt: null, passthrough: null });
 }
 
 /** A verify step that did not match: logged as an error, collected into the result. */

@@ -13,8 +13,8 @@ import { Tab } from '../types';
 import { decodeBleIdentity, decodeBleStatus } from '../utils/bleStatus';
 import { h } from './mockLink';
 
-const TABS: Tab[] = ['dashboard', 'link', 'config', 'lora', 'passthrough', 'factory', 'tools'];
-const LEAKED_KEY = /(?:tab|conn|dash|field|common|mode|ble|fac)\.[a-z]+/;
+const TABS: Tab[] = ['dashboard', 'link', 'config', 'lora', 'passthrough', 'factory', 'ota', 'tools'];
+const LEAKED_KEY = /(?:tab|conn|dash|field|common|mode|ble|fac|ota)\.[a-z]+/;
 
 const render = (node: ReactNode) => renderToString(<I18nProvider>{node}</I18nProvider>);
 
