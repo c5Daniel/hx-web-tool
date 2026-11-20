@@ -148,12 +148,24 @@ export const NETCFG_FIELDS: ReadonlyArray<{ key: NetcfgKey; addr: number; words:
   { key: 'pdp_type', addr: 0xc3d2, words: 3, kind: 'pdp' },
   { key: 'local_port', addr: 0xc3d5, words: 3, kind: 'port' },
 ];
-export const NETCFG_DEFAULTS: Record<NetcfgKey, string> = {
-  remote_port: '7000',
-  apn: 'vpnus.mono',
-  remote_ip: '172.31.79.129',
-  pdp_type: 'IP',
-  local_port: '55001',
+// APN and remote IP follow the firmware build variant
+// (CONFIG_NTN_NETCFG_DEFAULT_APN / _REMOTE_IP), which the Host cannot read, so a
+// factory reset verifies against whichever set matches in full.
+export const NETCFG_DEFAULTS_BY_VARIANT: Record<'OpenSIM' | 'VPN', Record<NetcfgKey, string>> = {
+  OpenSIM: {
+    remote_port: '7000',
+    apn: 'data.mono',
+    remote_ip: '44.194.154.93',
+    pdp_type: 'IP',
+    local_port: '55001',
+  },
+  VPN: {
+    remote_port: '7000',
+    apn: 'vpnus.mono',
+    remote_ip: '172.31.79.129',
+    pdp_type: 'IP',
+    local_port: '55001',
+  },
 };
 
 // ---- identity (FC 0x10 full-field writes, login + engineering mode) ---------------------

@@ -24,7 +24,7 @@ import {
   MODBUS_ID_ADDR,
   MODBUS_ID_MAX,
   MODBUS_ID_MIN,
-  NETCFG_DEFAULTS,
+  NETCFG_DEFAULTS_BY_VARIANT,
   RESET_CTRL_ADDR,
   SN_ADDR,
 } from '../registers';
@@ -404,9 +404,20 @@ export async function factoryReset(
   const gotId = (await ctx.client.readInput(MODBUS_ID_ADDR, 1, 'verify modbus id'))[0];
   if (gotId !== DEFAULT_MODBUS_ID) mismatch(ctx, mismatches, `[factory-reset] modbus id: expected ${DEFAULT_MODBUS_ID}, got ${gotId}`);
   const net = await readNetcfgFields(ctx);
-  for (const [key, want] of Object.entries(NETCFG_DEFAULTS)) {
-    const got = net[key as keyof typeof net];
-    if (got !== want) mismatch(ctx, mismatches, `[factory-reset] ${key}: expected '${want}', got '${got}'`);
+  const variant = Object.entries(NETCFG_DEFAULTS_BY_VARIANT).find(([, want]) =>
+    Object.entries(want).every(([key, value]) => net[key as keyof typeof net] === value),
+  )?.[0];
+  if (variant) {
+    ctx.log(`[factory-reset] netcfg back at the ${variant} defaults`);
+  } else {
+    for (const key of Object.keys(NETCFG_DEFAULTS_BY_VARIANT.OpenSIM)) {
+      const got = net[key as keyof typeof net];
+      const wants = [...new Set(Object.values(NETCFG_DEFAULTS_BY_VARIANT).map((d) => d[key as keyof typeof d]))];
+      if (!wants.includes(got)) {
+        mismatch(ctx, mismatches, `[factory-reset] ${key}: expected ${wants.map((w) => `'${w}'`).join(' or ')}, got '${got}'`);
+      }
+    }
+    mismatch(ctx, mismatches, "[factory-reset] netcfg does not match either build's defaults as a whole");
   }
   const snAfter = await readIdentity(ctx, 'sn');
   const snWant = wipeIdentity ? DEFAULT_SN : snBefore;
