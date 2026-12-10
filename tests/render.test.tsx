@@ -29,6 +29,21 @@ describe('App', () => {
     });
   }
 
+  it('shows one AT card per nRF9151 on the link tab', () => {
+    localStorage.setItem('hx-tab', 'link');
+    localStorage.setItem('hx-lang', 'zh-TW');
+    let html = render(<App />);
+    expect(html).toContain('NTN 模組 AT 指令 (0x9C40)');
+    expect(html).toContain('讀 0x9C41/0x9C42');
+    expect(html).toContain('NTN2 模組 AT 指令 (0x9E40)');
+    expect(html).toContain('讀 0x9E41/0x9E42');
+    expect(html).not.toMatch(/\{(?:mod|cmd|len|data)\}/);
+    localStorage.setItem('hx-lang', 'en');
+    html = render(<App />);
+    expect(html).toContain('NTN2 modem AT command (0x9E40)');
+    expect(html).not.toMatch(/\{(?:mod|cmd|len|data)\}/);
+  });
+
   it('has no Bluetooth page in it', () => {
     localStorage.setItem('hx-lang', 'en');
     localStorage.setItem('hx-tab', 'dashboard');

@@ -4,7 +4,7 @@
 // §10.11); the reply bytes are what the RMM-T1 sent on the DK.
 import { describe, expect, it } from 'vitest';
 import { appendCrc, hexDump } from '../utils/modbusRtu';
-import { ntnAtPayload, ntnAtPoll, ntnAtReplyOk, ntnAtSend } from '../utils/ops/ntnAt';
+import { ntnAtAddrs, ntnAtPayload, ntnAtPoll, ntnAtReplyOk, ntnAtSend } from '../utils/ops/ntnAt';
 import { h, MockLink, opContext, Step } from './mockLink';
 
 const SPEC = {
@@ -85,5 +85,51 @@ describe('NTN AT (0x9C40)', () => {
     link.done();
     expect(reply.text).toBe(msg);
     expect(ntnAtReplyOk(reply)).toBe(false);
+  });
+});
+
+// NTN2 (second nRF9151): the same register set at NTN1 + 0x200 (spec "NTN2 twin":
+// command 0x9E40, reply length 0x9E41, data 0x9E42). The spec quotes no NTN2
+// frame, so these are the 0x9C40 frames re-addressed with a computed CRC.
+describe('NTN2 AT (0x9E40)', () => {
+  const frame = (hex: string) => appendCrc(h(hex));
+  const NTN2 = {
+    write: frame('01 10 9E 40 00 02 04 41 54 0D 0A'),
+    ack: frame('01 10 9E 40 00 02'),
+    lenReq: frame('01 04 9E 41 00 01'),
+    dataReq3: frame('01 04 9E 42 00 03'),
+  };
+  const len2 = (n: number): Step => ({ expect: NTN2.lenReq, reply: frame(`01 04 02 00 ${n.toString(16).padStart(2, '0')}`) });
+
+  it('puts NTN2 at NTN1 + 0x200 and leaves NTN1 where it was', () => {
+    expect(ntnAtAddrs(1)).toEqual({ cmd: 0x9c40, len: 0x9c41, data: 0x9c42 });
+    expect(ntnAtAddrs(2)).toEqual({ cmd: 0x9e40, len: 0x9e41, data: 0x9e42 });
+  });
+
+  it('queues at 0x9E40, polls 0x9E41, reads 0x9E42', async () => {
+    const link = new MockLink([
+      LOGIN,
+      { expect: NTN2.write, reply: NTN2.ack },
+      len2(0),
+      len2(3), // the poll sees the reply...
+      len2(3), // ...and the mailbox read takes the length again
+      { expect: NTN2.dataReq3, reply: SPEC.dataResp },
+    ]);
+    const reply = await ntnAtSend(opContext(link), 'AT', { read: true, waitS: 5, crlf: true, pollMs: 5, module: 2 });
+    link.done();
+    expect(reply?.text).toBe('OK\r\n\r\n');
+    expect(ntnAtReplyOk(reply!)).toBe(true);
+  });
+
+  it('polls only the NTN2 mailbox', async () => {
+    const link = new MockLink([LOGIN, len2(0)]);
+    const reply = await ntnAtPoll(opContext(link), 2);
+    link.done();
+    expect(reply.lengthWords).toBe(0);
+  });
+
+  it('surfaces 0x04 from a firmware built without NTN2', async () => {
+    const link = new MockLink([LOGIN, { expect: NTN2.write, reply: frame('01 90 04') }]);
+    await expect(ntnAtSend(opContext(link), 'AT', { read: true, waitS: 5, crlf: true, module: 2 })).rejects.toThrow(/0x04|Failure/);
   });
 });

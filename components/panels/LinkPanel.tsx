@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Gateway } from '../../hooks/useGateway';
 import { useI18n } from '../../i18n';
-import { asciiPreview, DownlinkResult, hexToBytes, LoraReply, UPLINK_MAX_PAYLOAD_BYTES } from '../../utils/ntnCodec';
-import { hexDump } from '../../utils/modbusRtu';
+import { asciiPreview, DownlinkResult, hexToBytes, LoraReply, NtnModule, UPLINK_MAX_PAYLOAD_BYTES } from '../../utils/ntnCodec';
+import { hex4, hexDump } from '../../utils/modbusRtu';
 import { fetchDownlink, sendUplink, waitUplinkResult, watchDownlink } from '../../utils/ops/link';
-import { ntnAtPayload, ntnAtPoll, ntnAtReplyOk, ntnAtSend } from '../../utils/ops/ntnAt';
+import { ntnAtAddrs, ntnAtPayload, ntnAtPoll, ntnAtReplyOk, ntnAtSend } from '../../utils/ops/ntnAt';
 import { NTN_AT_DEFAULT_WAIT_S } from '../../utils/registers';
 import { DashboardCard } from '../DashboardCard';
 import { Button, Checkbox, Field, Hint, Result, Select, TextArea, TextInput } from '../controls';
@@ -15,19 +15,22 @@ type PayloadMode = 'text' | 'hex' | 'file';
 // Read-only queries that end on an OK. Not AT+CIMI: older RMM-T1 software
 // sends no OK after the IMSI, so there it runs the firmware's full 30 s.
 // The bare N* words are the module's own status commands and the *_TRIGGER
-// words its mode switches, all sent as-is (no AT prefix).
+// words its mode switches, all sent as-is (no AT prefix). AT%XMONITOR,
+// AT+CEREG? and AT+COPS? are the nRF9151's standard network-status reads;
+// XMONITOR goes out as AT%%XMONITOR (the % doubled, as the module wants it).
 const NTN_QUICK = [
   'AT', 'ATI', 'AT!CSQSTA=0', 'AT!CNWSTA?',
+  'AT%%XMONITOR', 'AT+CEREG?', 'AT+COPS?',
   'NSTATE', 'NCHECK', 'NGNSS', 'NSIGNAL', 'NREG', 'NMO', 'NTLE', 'NCFG', 'NVER', 'NERR',
   'IDLE_TRIGGER', 'GNSS_TRIGGER', 'NTN_TRIGGER', 'TN_TRIGGER',
 ];
 
-function NtnAtReplyView({ reply }: { reply: LoraReply }) {
+function NtnAtReplyView({ reply, data }: { reply: LoraReply; data: string }) {
   const { t } = useI18n();
   if (!reply.lengthWords) return <Result tone="warn">{t('ntnat.empty')}</Result>;
   return (
     <Result tone={ntnAtReplyOk(reply) ? 'ok' : 'warn'} mono>
-      {t('ntnat.reply', { n: reply.raw.length })}
+      {t('ntnat.reply', { n: reply.raw.length, data })}
       {'\n'}
       {reply.text.replace(/\r\n|\r/g, '\n').trimEnd()}
     </Result>
@@ -53,6 +56,92 @@ function DownlinkView({ d }: { d: DownlinkResult }) {
   );
 }
 
+/** The AT passthrough card of one nRF9151: NTN1 at 0x9C40, NTN2 at 0x9E40 (ttool ntn-at [--module 2]). */
+const NtnAtCard: React.FC<{ gw: Gateway; module: NtnModule }> = ({ gw, module }) => {
+  const { t } = useI18n();
+  const idle = gw.connected && !gw.busy;
+  const addrs = ntnAtAddrs(module);
+  const vars = {
+    mod: module === 2 ? 'NTN2' : 'NTN',
+    cmd: `0x${hex4(addrs.cmd)}`,
+    len: `0x${hex4(addrs.len)}`,
+    data: `0x${hex4(addrs.data)}`,
+  };
+
+  const [atCmd, setAtCmd] = useState('AT');
+  const [atRead, setAtRead] = useState(true);
+  const [atWaitS, setAtWaitS] = useState(NTN_AT_DEFAULT_WAIT_S);
+  const [atCrlf, setAtCrlf] = useState(true);
+  const [atReply, setAtReply] = useState<LoraReply | null>(null);
+  const [atOutcome, setAtOutcome] = useState<Outcome | null>(null);
+
+  let atCmdError: string | null = null;
+  try {
+    ntnAtPayload(atCmd, atCrlf);
+  } catch (e) {
+    atCmdError = (e as Error).message;
+  }
+
+  const doNtnAt = async () => {
+    setAtReply(null);
+    const r = await gw.run(`${vars.mod} ${atCmd}`, (ctx) =>
+      ntnAtSend(ctx, atCmd, { read: atRead, waitS: atWaitS, crlf: atCrlf, module }),
+    );
+    if (!r.ok) return setAtOutcome(failure(r, t));
+    if (r.value) {
+      setAtOutcome(null);
+      setAtReply(r.value);
+    } else setAtOutcome({ tone: atRead ? 'warn' : 'info', text: t(atRead ? 'ntnat.noReply' : 'ntnat.queued', vars) });
+  };
+
+  const doNtnAtPoll = async () => {
+    setAtReply(null);
+    const r = await gw.run(t('ntnat.poll', vars), (ctx) => ntnAtPoll(ctx, module));
+    if (!r.ok) return setAtOutcome(failure(r, t));
+    setAtOutcome(null);
+    setAtReply(r.value);
+  };
+
+  return (
+    <DashboardCard title={t('ntnat.title', vars)} accent="cyan" className="lg:col-span-2">
+      <Field label={t('ntnat.cmd')} error={atCmdError}>
+        <TextInput
+          value={atCmd}
+          onChange={(e) => setAtCmd(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && idle && !atCmdError && !!atCmd && void doNtnAt()}
+          spellCheck={false}
+        />
+      </Field>
+      <div className="mt-2 flex flex-wrap gap-1.5 items-center">
+        <span className="text-xs text-slate-500 mr-1">{t('ntnat.quick')}</span>
+        {NTN_QUICK.map((q) => (
+          <button key={q} onClick={() => setAtCmd(q)} className="px-2 py-0.5 rounded bg-slate-700/60 hover:bg-slate-600 text-xs font-mono text-slate-200">
+            {q}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-4">
+        <Checkbox label={t('ntnat.read')} checked={atRead} onChange={setAtRead} />
+        <Field label={t('ntnat.wait')} className="w-28">
+          <TextInput type="number" min={1} value={atWaitS} disabled={!atRead} onChange={(e) => setAtWaitS(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Checkbox label={t('ntnat.crlf')} checked={atCrlf} onChange={setAtCrlf} />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button onClick={() => void doNtnAt()} disabled={!idle || !!atCmdError || !atCmd}>
+          {t('ntnat.send')}
+        </Button>
+        <Button variant="secondary" onClick={() => void doNtnAtPoll()} disabled={!idle}>
+          {t('ntnat.poll', vars)}
+        </Button>
+      </div>
+      <OutcomeView outcome={atOutcome} />
+      {atReply && <NtnAtReplyView reply={atReply} data={vars.data} />}
+      <Hint>{t(module === 2 ? 'ntnat.hint2' : 'ntnat.hint')}</Hint>
+    </DashboardCard>
+  );
+};
+
 export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const { t } = useI18n();
   const idle = gw.connected && !gw.busy;
@@ -69,20 +158,6 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const [interval, setIntervalS] = useState(1);
   const [downlinks, setDownlinks] = useState<DownlinkResult[]>([]);
   const [dlOutcome, setDlOutcome] = useState<Outcome | null>(null);
-
-  const [atCmd, setAtCmd] = useState('AT');
-  const [atRead, setAtRead] = useState(true);
-  const [atWaitS, setAtWaitS] = useState(NTN_AT_DEFAULT_WAIT_S);
-  const [atCrlf, setAtCrlf] = useState(true);
-  const [atReply, setAtReply] = useState<LoraReply | null>(null);
-  const [atOutcome, setAtOutcome] = useState<Outcome | null>(null);
-
-  let atCmdError: string | null = null;
-  try {
-    ntnAtPayload(atCmd, atCrlf);
-  } catch (e) {
-    atCmdError = (e as Error).message;
-  }
 
   let payload: Uint8Array | null = null;
   let payloadError: string | null = null;
@@ -131,24 +206,6 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
       watchDownlink(ctx, interval, (d) => setDownlinks((prev) => [d, ...prev].slice(0, 20))),
     );
     setDlOutcome(failure(r, t));
-  };
-
-  const doNtnAt = async () => {
-    setAtReply(null);
-    const r = await gw.run(`NTN ${atCmd}`, (ctx) => ntnAtSend(ctx, atCmd, { read: atRead, waitS: atWaitS, crlf: atCrlf }));
-    if (!r.ok) return setAtOutcome(failure(r, t));
-    if (r.value) {
-      setAtOutcome(null);
-      setAtReply(r.value);
-    } else setAtOutcome({ tone: atRead ? 'warn' : 'info', text: t(atRead ? 'ntnat.noReply' : 'ntnat.queued') });
-  };
-
-  const doNtnAtPoll = async () => {
-    setAtReply(null);
-    const r = await gw.run(t('ntnat.poll'), ntnAtPoll);
-    if (!r.ok) return setAtOutcome(failure(r, t));
-    setAtOutcome(null);
-    setAtReply(r.value);
   };
 
   return (
@@ -215,42 +272,8 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
         <Hint>{t('dl.hint')}</Hint>
       </DashboardCard>
 
-      <DashboardCard title={t('ntnat.title')} accent="cyan" className="lg:col-span-2">
-        <Field label={t('ntnat.cmd')} error={atCmdError}>
-          <TextInput
-            value={atCmd}
-            onChange={(e) => setAtCmd(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && idle && !atCmdError && !!atCmd && void doNtnAt()}
-            spellCheck={false}
-          />
-        </Field>
-        <div className="mt-2 flex flex-wrap gap-1.5 items-center">
-          <span className="text-xs text-slate-500 mr-1">{t('ntnat.quick')}</span>
-          {NTN_QUICK.map((q) => (
-            <button key={q} onClick={() => setAtCmd(q)} className="px-2 py-0.5 rounded bg-slate-700/60 hover:bg-slate-600 text-xs font-mono text-slate-200">
-              {q}
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-end gap-4">
-          <Checkbox label={t('ntnat.read')} checked={atRead} onChange={setAtRead} />
-          <Field label={t('ntnat.wait')} className="w-28">
-            <TextInput type="number" min={1} value={atWaitS} disabled={!atRead} onChange={(e) => setAtWaitS(Math.max(1, Number(e.target.value) || 1))} />
-          </Field>
-          <Checkbox label={t('ntnat.crlf')} checked={atCrlf} onChange={setAtCrlf} />
-        </div>
-        <div className="mt-3 flex flex-wrap gap-3">
-          <Button onClick={() => void doNtnAt()} disabled={!idle || !!atCmdError || !atCmd}>
-            {t('ntnat.send')}
-          </Button>
-          <Button variant="secondary" onClick={() => void doNtnAtPoll()} disabled={!idle}>
-            {t('ntnat.poll')}
-          </Button>
-        </div>
-        <OutcomeView outcome={atOutcome} />
-        {atReply && <NtnAtReplyView reply={atReply} />}
-        <Hint>{t('ntnat.hint')}</Hint>
-      </DashboardCard>
+      <NtnAtCard gw={gw} module={1} />
+      <NtnAtCard gw={gw} module={2} />
     </div>
   );
 };

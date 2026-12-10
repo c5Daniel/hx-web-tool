@@ -19,6 +19,12 @@ export const LORA_REPLY_MAX_WORDS = 256;
 export const NTN_AT_REPLY_LEN_ADDR = 0x9c41;
 export const NTN_AT_REPLY_DATA_ADDR = 0x9c42;
 export const NTN_AT_REPLY_MAX_WORDS = 256;
+// NTN2 (second nRF9151): every per-module mailbox sits at the NTN1 address + 0x200
+// (0x9E40 command / 0x9E41 length / 0x9E42 data for the AT passthrough).
+export const NTN2_MAILBOX_OFFSET = 0x200;
+export type NtnModule = 1 | 2;
+/** Offset of a module's mailboxes from NTN1's. */
+export const ntnMailboxOffset = (module: NtnModule): number => (module === 2 ? NTN2_MAILBOX_OFFSET : 0);
 export const UPLINK_HOLDING_ADDR = 0xc550;
 export const MODULE_STATUS_ADDR = 0xea71;
 export const MODULE_STATUS_ONLINE = 0x001f;
@@ -286,9 +292,13 @@ export async function readLoraReply(client: ModbusClient, bisget: boolean, log: 
 
 // ---- NTN AT mailbox --------------------------------------------------------------------
 
-/** Read the NTN AT reply (0x9C41 length / 0x9C42 data). Same read-once rule as the LoRa mailboxes. */
-export async function readNtnAtReply(client: ModbusClient, log: Log): Promise<LoraReply> {
-  return readByteMailbox(client, NTN_AT_REPLY_LEN_ADDR, NTN_AT_REPLY_DATA_ADDR, NTN_AT_REPLY_MAX_WORDS, 'ntn-at', log);
+/**
+ * Read a module's NTN AT reply (NTN1 0x9C41 length / 0x9C42 data, NTN2 0x9E41 / 0x9E42).
+ * Same read-once rule as the LoRa mailboxes.
+ */
+export async function readNtnAtReply(client: ModbusClient, log: Log, module: NtnModule = 1): Promise<LoraReply> {
+  const off = ntnMailboxOffset(module);
+  return readByteMailbox(client, NTN_AT_REPLY_LEN_ADDR + off, NTN_AT_REPLY_DATA_ADDR + off, NTN_AT_REPLY_MAX_WORDS, 'ntn-at', log);
 }
 
 // ---- LoRa node TX interval (vendor node frame over AT+BISCSEND) ---------------------
