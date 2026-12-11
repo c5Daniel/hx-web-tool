@@ -69,6 +69,13 @@ read-back verification. Deliberate differences, keep them listed here:
   although that consumes the module's records, so one read here never reaches
   active mode 2's uplink.
 
+- The dual-module uplink card (`utils/ops/dualUplink.ts`, link tab) has no
+  ttool command of its own: it is one "send a pair" step of the firmware
+  repo's `ttool/dual_uplink_test.py` (0xC400 = 1 → 0xEA7D free → 0xC550, then
+  the same for NTN2, payload per `docs/DUAL_UPLINK_TEST_PLAN.md` 1.4), without
+  the script's RRC / AcT checks or CSV output. It sets `0xC400` back to the
+  value it read when it is done, even after a failure.
+
 Register addresses come from the firmware repo's `docs/NTN_MODBUS_SPEC.md`;
 when a register changes there, change `utils/registers.ts` and the op that uses
 it, and add a test vector if the manual quotes a frame.

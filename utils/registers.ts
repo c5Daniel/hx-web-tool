@@ -15,6 +15,10 @@ export const FACTORY_RESET_LV1_CODE = 0x5cc5; // netcfg + modbus id + password (
 export const FACTORY_RESET_LV2_CODE = 0xc55c; // Lv1 + SN / Model / SKU + BLE passkey
 export const ENGMODE_VALID_MS = 5 * 60 * 1000;
 
+// ---- uplink route test switch (FC 0x03 / 0x06, login + engmode for both) -------
+// 0 auto (boot default), 1 NTN1 only, 2 NTN2 only; RAM only. ttool `route`.
+export const ROUTE_ADDR = 0xc400;
+
 // ---- OTA (ttool ota.py, docs/OTA_HOST_GUIDE.md) ---------------------------------
 // Unicast FC06 0xD000 = 0xAA55 (login + engmode): reboot into MCUboot serial
 // recovery on the host UART. Broadcast 0xD000 = <id>: every other station drops

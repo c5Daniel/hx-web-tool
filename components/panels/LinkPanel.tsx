@@ -3,8 +3,16 @@ import { Gateway } from '../../hooks/useGateway';
 import { useI18n } from '../../i18n';
 import { asciiPreview, DownlinkResult, hexToBytes, LoraReply, NtnModule, UPLINK_MAX_PAYLOAD_BYTES } from '../../utils/ntnCodec';
 import { hex4, hexDump } from '../../utils/modbusRtu';
-import { fetchDownlink, sendUplink, waitUplinkResult, watchDownlink } from '../../utils/ops/link';
+import { fetchDownlink, sendUplink, UPLINK_ROUTE, UplinkRoute, waitUplinkResult, watchDownlink } from '../../utils/ops/link';
 import { ntnAtAddrs, ntnAtPayload, ntnAtPoll, ntnAtReplyOk, ntnAtSend } from '../../utils/ops/ntnAt';
+import {
+  DUAL_UL_DEFAULT_BYTES,
+  dualUplink,
+  DualUplinkItem,
+  dualUplinkLabel,
+  dualUplinkPayload,
+  hhmmssmmm,
+} from '../../utils/ops/dualUplink';
 import { NTN_AT_DEFAULT_WAIT_S } from '../../utils/registers';
 import { DashboardCard } from '../DashboardCard';
 import { Button, Checkbox, Field, Hint, Result, Select, TextArea, TextInput } from '../controls';
@@ -142,6 +150,118 @@ const NtnAtCard: React.FC<{ gw: Gateway; module: NtnModule }> = ({ gw, module })
   );
 };
 
+/**
+ * One click = one 0xC550 uplink through NTN1 and one through NTN2, each
+ * starting with its own module's IMSI (DUAL_UPLINK_TEST_PLAN.md 1.3 / 1.4).
+ */
+const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
+  const { t } = useI18n();
+  const idle = gw.connected && !gw.busy;
+
+  const [prefix, setPrefix] = useState('W-D0');
+  const [rep, setRep] = useState(1);
+  const [rounds, setRounds] = useState(1);
+  const [size, setSize] = useState(DUAL_UL_DEFAULT_BYTES);
+  const [deltaS, setDeltaS] = useState(0);
+  const [freeWaitS, setFreeWaitS] = useState(35);
+  const [imsi, setImsi] = useState<Partial<Record<NtnModule, string>>>({});
+  const [items, setItems] = useState<DualUplinkItem[]>([]);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+
+  let sizeError: string | null = null;
+  try {
+    dualUplinkPayload('0'.repeat(15), dualUplinkLabel(prefix, rep + rounds - 1, 1), size, Date.now());
+  } catch (e) {
+    sizeError = (e as Error).message;
+  }
+
+  const doSend = async () => {
+    setItems([]);
+    setOutcome(null);
+    const sent: DualUplinkItem[] = [];
+    const r = await gw.run(t('dul.send'), (ctx) =>
+      dualUplink(ctx, {
+        sizeBytes: size,
+        prefix,
+        rep,
+        rounds,
+        deltaS,
+        freeWaitS,
+        imsi,
+        onItem: (it) => {
+          sent.push(it);
+          setItems([...sent]);
+        },
+      }),
+    );
+    // Next free round: one past the last round that got at least one upload out.
+    if (sent.length) setRep(sent[sent.length - 1].rep + 1);
+    if (!r.ok) return setOutcome(failure(r, t));
+    setImsi(r.value.imsi);
+    setOutcome(
+      r.value.routeRestored === null
+        ? { tone: 'warn', text: t('dul.routeNotRestored') }
+        : { tone: 'ok', text: t('dul.sent', { n: sent.length, route: r.value.routeRestored }) },
+    );
+  };
+
+  const clock = (ms: number) => {
+    const s = hhmmssmmm(ms);
+    return `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4, 6)}.${s.slice(6)}`;
+  };
+
+  return (
+    <DashboardCard title={t('dul.title')} accent="amber" className="lg:col-span-2">
+      <div className="flex flex-wrap items-end gap-4">
+        <Field label={t('dul.prefix')} className="w-32">
+          <TextInput value={prefix} onChange={(e) => setPrefix(e.target.value.trim())} spellCheck={false} />
+        </Field>
+        <Field label={t('dul.rep')} className="w-24">
+          <TextInput type="number" min={1} value={rep} onChange={(e) => setRep(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Field label={t('dul.rounds')} className="w-24">
+          <TextInput type="number" min={1} value={rounds} onChange={(e) => setRounds(Math.max(1, Math.floor(Number(e.target.value)) || 1))} />
+        </Field>
+        <Field label={t('dul.size')} className="w-28">
+          <TextInput type="number" min={1} max={UPLINK_MAX_PAYLOAD_BYTES} value={size} onChange={(e) => setSize(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Field label={t('dul.delta')} className="w-28">
+          <TextInput type="number" min={0} step={0.5} value={deltaS} onChange={(e) => setDeltaS(Math.max(0, Number(e.target.value) || 0))} />
+        </Field>
+        <Field label={t('dul.freeWait')} className="w-32">
+          <TextInput type="number" min={1} value={freeWaitS} onChange={(e) => setFreeWaitS(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+      </div>
+      {sizeError && <div className="mt-1 text-xs text-red-400">{sizeError}</div>}
+      <div className="mt-3 text-xs text-slate-400 font-mono">
+        NTN1 IMSI: {imsi[1] ?? t('dul.imsiAuto')} · NTN2 IMSI: {imsi[2] ?? t('dul.imsiAuto')}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button onClick={() => void doSend()} disabled={!idle || !!sizeError || !prefix}>
+          {t('dul.send')}
+        </Button>
+        <Button variant="secondary" onClick={() => setImsi({})} disabled={!imsi[1] && !imsi[2]}>
+          {t('dul.reimsi')}
+        </Button>
+      </div>
+      <OutcomeView outcome={outcome} />
+      {items.length > 0 && (
+        <Result tone="ok" mono>
+          {items
+            .map((it, i) => {
+              const line = `NTN${it.module}  ${it.label}  ${it.bytes} B  ${t('dul.start')} ${clock(it.tStart)}  ${t('dul.done')} ${clock(it.tDone)}  (${it.fragments} frag)`;
+              const prev = items[i - 1];
+              const delta = it.module === 2 && prev?.module === 1 && prev.rep === it.rep ? `  Δ ${((it.tStart - prev.tStart) / 1000).toFixed(3)} s` : '';
+              return line + delta;
+            })
+            .join('\n')}
+        </Result>
+      )}
+      <Hint>{t('dul.hint')}</Hint>
+    </DashboardCard>
+  );
+};
+
 export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const { t } = useI18n();
   const idle = gw.connected && !gw.busy;
@@ -150,6 +270,8 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const [text, setText] = useState('hello');
   const [file, setFile] = useState<Uint8Array | null>(null);
   const [raw, setRaw] = useState(false);
+  const [route, setRoute] = useState<'keep' | UplinkRoute>('keep');
+  const routeName = (v: number) => t(v === UPLINK_ROUTE.ntn1 ? 'ul.route.ntn1' : v === UPLINK_ROUTE.ntn2 ? 'ul.route.ntn2' : 'ul.route.auto');
   const [ulOutcome, setUlOutcome] = useState<Outcome | null>(null);
 
   const [waitS, setWaitS] = useState(660);
@@ -179,8 +301,18 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
 
   const doUplink = async () => {
     if (!payload) return;
-    const r = await gw.run(t('ul.send'), (ctx) => sendUplink(ctx, payload!, raw));
-    setUlOutcome(r.ok ? { tone: 'ok', text: t('ul.sent', { n: r.value.length }) } : failure(r, t));
+    const r = await gw.run(t('ul.send'), (ctx) => sendUplink(ctx, payload!, raw, route === 'keep' ? null : route));
+    if (!r.ok) {
+      const f = failure(r, t);
+      // 0x04 on the 0xC400 write: NTN2 asked for, but the build has no second module.
+      if (f && route === UPLINK_ROUTE.ntn2 && /code=0x04/.test(r.error)) f.text += `\n${t('ul.route.noNtn2')}`;
+      return setUlOutcome(f);
+    }
+    const n = r.value.fragments.length;
+    setUlOutcome({
+      tone: 'ok',
+      text: r.value.route === null ? t('ul.sent', { n }) : `${t('ul.route.set', { route: routeName(r.value.route) })}\n${t('ul.sent', { n })}`,
+    });
   };
 
   const doResult = async () => {
@@ -231,6 +363,14 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
           <div className={`text-xs ${tooLong || payloadError ? 'text-red-400' : 'text-slate-500'}`}>
             {payloadError ?? t('ul.bytes', { n: payload?.length ?? 0 })}
           </div>
+          <Field label={t('ul.route')}>
+            <Select value={String(route)} onChange={(e) => setRoute(e.target.value === 'keep' ? 'keep' : (Number(e.target.value) as UplinkRoute))}>
+              <option value="keep">{t('ul.route.keep')}</option>
+              <option value={UPLINK_ROUTE.auto}>{t('ul.route.auto')}</option>
+              <option value={UPLINK_ROUTE.ntn1}>{t('ul.route.ntn1')}</option>
+              <option value={UPLINK_ROUTE.ntn2}>{t('ul.route.ntn2')}</option>
+            </Select>
+          </Field>
           <Checkbox label={t('ul.raw')} checked={raw} onChange={setRaw} />
           <Button onClick={() => void doUplink()} disabled={!idle || !payload || !payload.length || tooLong}>
             {t('ul.send')}
@@ -272,6 +412,7 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
         <Hint>{t('dl.hint')}</Hint>
       </DashboardCard>
 
+      <DualUplinkCard gw={gw} />
       <NtnAtCard gw={gw} module={1} />
       <NtnAtCard gw={gw} module={2} />
     </div>

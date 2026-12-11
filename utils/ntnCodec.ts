@@ -152,12 +152,14 @@ export async function passwordChange(client: ModbusClient, current: Uint8Array, 
 
 // ---- uplink ------------------------------------------------------------------------
 
-/** Host gate: 0xEA71 must be 0x001F, then 0xEA7D must be Free (0). */
-export async function ensureUplinkReady(client: ModbusClient, log: Log): Promise<void> {
-  const ea71 = (await client.readInput(MODULE_STATUS_ADDR, 1, 'read 0xEA71 module status'))[0];
-  log(`[ul] EA71=0x${hex4(ea71)} (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
-  if (ea71 !== MODULE_STATUS_ONLINE) {
-    throw new UplinkNotReady(`0xEA71=0x${hex4(ea71)} not online (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
+/** Host gate: 0xEA71 must be 0x001F (unless linkGate is false), then 0xEA7D must be Free (0). */
+export async function ensureUplinkReady(client: ModbusClient, log: Log, linkGate = true): Promise<void> {
+  if (linkGate) {
+    const ea71 = (await client.readInput(MODULE_STATUS_ADDR, 1, 'read 0xEA71 module status'))[0];
+    log(`[ul] EA71=0x${hex4(ea71)} (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
+    if (ea71 !== MODULE_STATUS_ONLINE) {
+      throw new UplinkNotReady(`0xEA71=0x${hex4(ea71)} not online (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
+    }
   }
   const ea7d = (await client.readInput(UPLINK_STATUS_ADDR, 1, 'read 0xEA7D uplink status'))[0];
   log(`[ul] EA7D=${ea7d} (need 0=Free)`);
@@ -188,14 +190,19 @@ export interface UplinkFragment {
   words: number[];
 }
 
-/** Gate check, then FC 0x10 fragments: first at 0xC550, each next at 0xC550 + words already sent. */
+/**
+ * Gate check, then FC 0x10 fragments: first at 0xC550, each next at 0xC550 + words already sent.
+ * linkGate false skips only the 0xEA71 half (ttool write_uplink(link_gate=False)): 0xEA71 is
+ * NTN1's link, no use for an uplink that goes (or may go) through NTN2. 0xEA7D is always checked.
+ */
 export async function writeUplink(
   client: ModbusClient,
   payload: Uint8Array,
   log: Log,
   raw = false,
+  linkGate = true,
 ): Promise<UplinkFragment[]> {
-  await ensureUplinkReady(client, log);
+  await ensureUplinkReady(client, log, linkGate);
   const wire = uplinkWireBytes(payload, raw);
   const words = bytesToWords(wire);
   log(`[ul] payload ${payload.length} bytes -> wire ${wire.length} bytes = ${words.length} words${raw ? ' (RAW, no hexlify)' : ''}`);
