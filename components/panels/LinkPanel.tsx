@@ -150,15 +150,21 @@ const NtnAtCard: React.FC<{ gw: Gateway; module: NtnModule }> = ({ gw, module })
   );
 };
 
+type DulTarget = 'dual' | NtnModule;
+/** Default label prefix per target, the plan's scenario names (3.2: D0, S1, S2). */
+const DUL_PREFIX: Record<DulTarget, string> = { dual: 'W-D0', 1: 'W-S1', 2: 'W-S2' };
+
 /**
- * One click = one 0xC550 uplink through NTN1 and one through NTN2, each
- * starting with its own module's IMSI (DUAL_UPLINK_TEST_PLAN.md 1.3 / 1.4).
+ * One click = one 0xC550 uplink through NTN1 and one through NTN2 per round,
+ * or one through a single chosen module, each starting with its own module's
+ * IMSI (DUAL_UPLINK_TEST_PLAN.md 1.3 / 1.4).
  */
 const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const { t } = useI18n();
   const idle = gw.connected && !gw.busy;
 
-  const [prefix, setPrefix] = useState('W-D0');
+  const [target, setTarget] = useState<DulTarget>('dual');
+  const [prefix, setPrefix] = useState(DUL_PREFIX.dual);
   const [rep, setRep] = useState(1);
   const [rounds, setRounds] = useState(1);
   const [size, setSize] = useState(DUAL_UL_DEFAULT_BYTES);
@@ -168,9 +174,18 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const [items, setItems] = useState<DualUplinkItem[]>([]);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
+  const modules: NtnModule[] = target === 'dual' ? [1, 2] : [target];
+  const sendLabel = target === 'dual' ? t('dul.send') : t('dul.sendOne', { mod: `NTN${target}` });
+
+  const changeTarget = (next: DulTarget) => {
+    // Follow the scenario name only while the prefix is still one of the defaults.
+    if (Object.values(DUL_PREFIX).includes(prefix)) setPrefix(DUL_PREFIX[next]);
+    setTarget(next);
+  };
+
   let sizeError: string | null = null;
   try {
-    dualUplinkPayload('0'.repeat(15), dualUplinkLabel(prefix, rep + rounds - 1, 1), size, Date.now());
+    dualUplinkPayload('0'.repeat(15), dualUplinkLabel(prefix, rep + rounds - 1, modules.length, 2), size, Date.now());
   } catch (e) {
     sizeError = (e as Error).message;
   }
@@ -179,12 +194,13 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
     setItems([]);
     setOutcome(null);
     const sent: DualUplinkItem[] = [];
-    const r = await gw.run(t('dul.send'), (ctx) =>
+    const r = await gw.run(sendLabel, (ctx) =>
       dualUplink(ctx, {
         sizeBytes: size,
         prefix,
         rep,
         rounds,
+        modules,
         deltaS,
         freeWaitS,
         imsi,
@@ -197,7 +213,7 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
     // Next free round: one past the last round that got at least one upload out.
     if (sent.length) setRep(sent[sent.length - 1].rep + 1);
     if (!r.ok) return setOutcome(failure(r, t));
-    setImsi(r.value.imsi);
+    setImsi((prev) => ({ ...prev, ...r.value.imsi }));
     setOutcome(
       r.value.routeRestored === null
         ? { tone: 'warn', text: t('dul.routeNotRestored') }
@@ -213,6 +229,13 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   return (
     <DashboardCard title={t('dul.title')} accent="amber" className="lg:col-span-2">
       <div className="flex flex-wrap items-end gap-4">
+        <Field label={t('dul.target')} className="w-40">
+          <Select value={String(target)} onChange={(e) => changeTarget(e.target.value === 'dual' ? 'dual' : (Number(e.target.value) as NtnModule))}>
+            <option value="dual">{t('dul.target.dual')}</option>
+            <option value="1">{t('dul.target.ntn1')}</option>
+            <option value="2">{t('dul.target.ntn2')}</option>
+          </Select>
+        </Field>
         <Field label={t('dul.prefix')} className="w-32">
           <TextInput value={prefix} onChange={(e) => setPrefix(e.target.value.trim())} spellCheck={false} />
         </Field>
@@ -226,7 +249,14 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
           <TextInput type="number" min={1} max={UPLINK_MAX_PAYLOAD_BYTES} value={size} onChange={(e) => setSize(Math.max(1, Number(e.target.value) || 1))} />
         </Field>
         <Field label={t('dul.delta')} className="w-28">
-          <TextInput type="number" min={0} step={0.5} value={deltaS} onChange={(e) => setDeltaS(Math.max(0, Number(e.target.value) || 0))} />
+          <TextInput
+            type="number"
+            min={0}
+            step={0.5}
+            value={deltaS}
+            disabled={target !== 'dual'}
+            onChange={(e) => setDeltaS(Math.max(0, Number(e.target.value) || 0))}
+          />
         </Field>
         <Field label={t('dul.freeWait')} className="w-32">
           <TextInput type="number" min={1} value={freeWaitS} onChange={(e) => setFreeWaitS(Math.max(1, Number(e.target.value) || 1))} />
@@ -238,7 +268,7 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
       </div>
       <div className="mt-3 flex flex-wrap gap-3">
         <Button onClick={() => void doSend()} disabled={!idle || !!sizeError || !prefix}>
-          {t('dul.send')}
+          {sendLabel}
         </Button>
         <Button variant="secondary" onClick={() => setImsi({})} disabled={!imsi[1] && !imsi[2]}>
           {t('dul.reimsi')}

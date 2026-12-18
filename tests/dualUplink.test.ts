@@ -61,7 +61,8 @@ describe('ul --route (0xC400 on the uplink card)', () => {
 
 describe('dual uplink', () => {
   it('builds the plan 1.4 payload', () => {
-    const label = dualUplinkLabel('W-D0', 3, 2);
+    expect(dualUplinkLabel('W-S2', 4, 1, 2)).toBe('W-S2-4-01-N2');
+    const label = dualUplinkLabel('W-D0', 3, 2, 2);
     expect(label).toBe('W-D0-3-02-N2');
     expect(hhmmssmmm(T0)).toBe('140509007');
     const p = new TextDecoder().decode(dualUplinkPayload(IMSI2, label, 60, T0));
@@ -79,7 +80,7 @@ describe('dual uplink', () => {
 
   it('reads both IMSIs, routes NTN1 then NTN2, and restores 0xC400', async () => {
     const size = 45;
-    const payload = (imsi: string, mod: 1 | 2) => dualUplinkPayload(imsi, dualUplinkLabel('T', 1, mod), size, T0);
+    const payload = (imsi: string, mod: 1 | 2) => dualUplinkPayload(imsi, dualUplinkLabel('T', 1, mod, mod), size, T0);
     const cimi = (cmd: number, len: number, data: number, imsi: string): Step[] => {
       const reply = asciiBytes(`${imsi}\r\nOK\r\n\r\n`); // 23 B -> 12 words, NUL-padded
       const padded = new Uint8Array(24);
@@ -123,7 +124,7 @@ describe('dual uplink', () => {
     const size = 45;
     const ul = (imsi: string, rep: number, mod: 1 | 2) => [
       read(4, 0xea7d, [0]),
-      fc10(0xc550, bytesToWords(uplinkWireBytes(dualUplinkPayload(imsi, dualUplinkLabel('T', rep, mod), size, T0), false))),
+      fc10(0xc550, bytesToWords(uplinkWireBytes(dualUplinkPayload(imsi, dualUplinkLabel('T', rep, mod, mod), size, T0), false))),
     ];
     const pair = (rep: number): Step[] => [
       ENG,
@@ -152,6 +153,36 @@ describe('dual uplink', () => {
     expect(seen).toEqual(['T-5-01-N1', 'T-5-02-N2', 'T-6-01-N1', 'T-6-02-N2']);
     expect(r.items.map((i) => i.rep)).toEqual([5, 5, 6, 6]);
     expect(r.routeRestored).toBe(1);
+  });
+
+  it('single module: reads only that IMSI, sends one upload per round through it', async () => {
+    const size = 45;
+    const reply = new Uint8Array(24);
+    reply.set(asciiBytes(`${IMSI2}\r\nOK\r\n\r\n`));
+    const ul = (rep: number) => [
+      read(4, 0xea7d, [0]),
+      fc10(0xc550, bytesToWords(uplinkWireBytes(dualUplinkPayload(IMSI2, dualUplinkLabel('T', rep, 1, 2), size, T0), false))),
+    ];
+    const one = (rep: number): Step[] => [ENG, fc06(0xc400, 2), read(4, 0xea7d, [0]), ...ul(rep)];
+    const link = new MockLink([
+      LOGIN,
+      LOGIN, // ntnAtSend's own login; only NTN2's AT+CIMI, no 0x9C40 traffic
+      fc10(0x9e40, bytesToWords(asciiBytes('AT+CIMI\r\n'))),
+      read(4, 0x9e41, [12]),
+      read(4, 0x9e41, [12]),
+      read(4, 0x9e42, bytesToWords(reply)),
+      ENG,
+      read(3, 0xc400, [0]),
+      ...one(1),
+      ...one(2),
+      ENG,
+      fc06(0xc400, 0),
+    ]);
+    const r = await dualUplink(opContext(link), { sizeBytes: size, prefix: 'T', rep: 1, rounds: 2, modules: [2], deltaS: 5, freeWaitS: 5, now: () => T0 });
+    link.done();
+    expect(r.imsi).toEqual({ 2: IMSI2 });
+    expect(r.items.map((i) => i.label)).toEqual(['T-1-01-N2', 'T-2-01-N2']);
+    expect(r.routeRestored).toBe(0);
   });
 
   it('restores 0xC400 when a module never frees', async () => {

@@ -72,7 +72,8 @@ read-back verification. Deliberate differences, keep them listed here:
 - The dual-module uplink card (`utils/ops/dualUplink.ts`, link tab) has no
   ttool command of its own: it is one "send a pair" step of the firmware
   repo's `ttool/dual_uplink_test.py` (0xC400 = 1 → 0xEA7D free → 0xC550, then
-  the same for NTN2, payload per `docs/DUAL_UPLINK_TEST_PLAN.md` 1.4), without
+  the same for NTN2, payload per `docs/DUAL_UPLINK_TEST_PLAN.md` 1.4; or, in
+  single mode, the same per round through NTN1 or NTN2 only), without
   the script's RRC / AcT checks or CSV output. It sets `0xC400` back to the
   value it read when it is done, even after a failure.
 

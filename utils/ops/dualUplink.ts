@@ -1,5 +1,6 @@
 // Dual-module uplink test: one 0xC550 uplink through NTN1 and one through
-// NTN2, in one click. Same send path as the firmware repo's
+// NTN2, in one click -- or, with `modules`, one through a single chosen
+// module per round. Same send path as the firmware repo's
 // ttool/dual_uplink_test.py (docs/DUAL_UPLINK_TEST_PLAN.md 1.3 / 1.4):
 // for each upload write 0xC400 = module, wait for 0xEA7D == 0, then write
 // 0xC550. Each payload starts with the sending module's own IMSI (the VPN
@@ -24,9 +25,14 @@ export interface DualUplinkOpts {
   prefix: string;
   /** Round of the first pair; each further round adds one. */
   rep: number;
-  /** How many pairs to send back to back (default 1). A round waits only for 0xEA7D, not for RRC idle. */
+  /** How many rounds to send back to back (default 1). A round waits only for 0xEA7D, not for RRC idle. */
   rounds?: number;
-  /** NTN2's first fragment this many seconds after NTN1's (plan 3.1 Δ); 0 = right after. */
+  /**
+   * Which modules send, in this order, once per round: [1, 2] (default) is the
+   * dual test, [1] or [2] a single-module run (the plan's S1 / S2 send path).
+   */
+  modules?: NtnModule[];
+  /** NTN2's first fragment this many seconds after NTN1's (plan 3.1 Δ); 0 = right after. Dual only. */
   deltaS: number;
   /** How long to wait for 0xEA7D to read Free before each upload. */
   freeWaitS: number;
@@ -53,7 +59,8 @@ export interface DualUplinkItem {
 
 export interface DualUplinkResult {
   items: DualUplinkItem[];
-  imsi: Record<NtnModule, string>;
+  /** The IMSIs used: the ones passed in plus any read with AT+CIMI. */
+  imsi: Partial<Record<NtnModule, string>>;
   /** 0xC400 before the test, written back at the end; null when it could not be restored. */
   routeRestored: number | null;
 }
@@ -65,8 +72,9 @@ export function hhmmssmmm(ms: number): string {
   return `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`;
 }
 
-export function dualUplinkLabel(prefix: string, rep: number, module: NtnModule): string {
-  return `${prefix}-${rep}-${String(module).padStart(2, '0')}-N${module}`;
+/** `<prefix>-<rep>-<seq>-N<module>`; seq is the upload's place in its round, from 1 (plan 4.3). */
+export function dualUplinkLabel(prefix: string, rep: number, seq: number, module: NtnModule): string {
+  return `${prefix}-${rep}-${String(seq).padStart(2, '0')}-N${module}`;
 }
 
 /** `<IMSI><label>-<HHMMSSmmm>-xxx…`, exactly sizeBytes of ASCII. Throws when the head does not fit. */
@@ -111,15 +119,17 @@ async function waitFree(ctx: OpContext, module: NtnModule, waitS: number): Promi
 export async function dualUplink(ctx: OpContext, opts: DualUplinkOpts): Promise<DualUplinkResult> {
   const now = opts.now ?? Date.now;
   await login(ctx);
-  const imsi = { ...opts.imsi } as Record<NtnModule, string>;
-  for (const m of [1, 2] as NtnModule[]) {
+  const modules = opts.modules?.length ? opts.modules : ([1, 2] as NtnModule[]);
+  const imsi: Partial<Record<NtnModule, string>> = { ...opts.imsi };
+  for (const m of modules) {
     if (!imsi[m]) imsi[m] = await readImsi(ctx, m);
   }
   const rounds = Math.max(1, Math.floor(opts.rounds ?? 1));
   // Check the payloads (the last round has the longest label) before anything is sent.
-  for (const m of [1, 2] as NtnModule[]) {
-    dualUplinkPayload(imsi[m], dualUplinkLabel(opts.prefix, opts.rep + rounds - 1, m), opts.sizeBytes, now());
-  }
+  modules.forEach((m, j) => {
+    dualUplinkPayload(imsi[m]!, dualUplinkLabel(opts.prefix, opts.rep + rounds - 1, j + 1, m), opts.sizeBytes, now());
+  });
+  ctx.log(`[dual-ul] ${rounds} round(s) of ${modules.map((m) => `NTN${m}`).join(' + ')}`);
 
   await enableEngmode(ctx);
   const routeBefore = (await ctx.client.readHolding(ROUTE_ADDR, 1, 'uplink route 0xC400'))[0];
@@ -130,28 +140,31 @@ export async function dualUplink(ctx: OpContext, opts: DualUplinkOpts): Promise<
   try {
     for (let i = 0; i < rounds; i++) {
       const rep = opts.rep + i;
-      let t1Start = 0;
+      let t1Start: number | null = null;
       if (rounds > 1) ctx.log(`[dual-ul] round ${i + 1}/${rounds} (rep ${rep})`);
-      for (const m of [1, 2] as NtnModule[]) {
-        if (m === 2 && opts.deltaS > 0) {
+      for (const [j, m] of modules.entries()) {
+        // Δ only means something when NTN2 follows NTN1 in the same round.
+        if (m === 2 && t1Start !== null && opts.deltaS > 0) {
           const left = t1Start + opts.deltaS * 1000 - now();
           if (left > 0) await sleep(ctx, left);
         }
         await enableEngmode(ctx);
         await ctx.client.writeSingle(ROUTE_ADDR, m, `uplink route 0xC400 = ${m}`);
         await waitFree(ctx, m, opts.freeWaitS);
-        const label = dualUplinkLabel(opts.prefix, rep, m);
+        const label = dualUplinkLabel(opts.prefix, rep, j + 1, m);
         const tStart = now();
-        const payload = dualUplinkPayload(imsi[m], label, opts.sizeBytes, tStart);
+        const payload = dualUplinkPayload(imsi[m]!, label, opts.sizeBytes, tStart);
         // Link gate off (0xEA71 is NTN1's); writeUplink still re-reads 0xEA7D, like the ttool script.
         const frags = await writeUplink(ctx.client, payload, ctx.log, false, false);
         const tDone = now();
-        if (m === 1) t1Start = tStart;
-        const item: DualUplinkItem = { rep, module: m, imsi: imsi[m], label, bytes: payload.length, tStart, tDone, fragments: frags.length };
+        const item: DualUplinkItem = { rep, module: m, imsi: imsi[m]!, label, bytes: payload.length, tStart, tDone, fragments: frags.length };
         items.push(item);
         opts.onItem?.(item);
         ctx.log(`[dual-ul] ${label} on NTN${m}: start ${hhmmssmmm(tStart)}, done ${hhmmssmmm(tDone)} (${tDone - tStart} ms)`);
-        if (m === 2) ctx.log(`[dual-ul] rep ${rep} delta (NTN2 start - NTN1 start) ${((tStart - t1Start) / 1000).toFixed(3)} s`);
+        if (m === 2 && t1Start !== null) {
+          ctx.log(`[dual-ul] rep ${rep} delta (NTN2 start - NTN1 start) ${((tStart - t1Start) / 1000).toFixed(3)} s`);
+        }
+        if (m === 1) t1Start = tStart;
       }
     }
   } finally {
