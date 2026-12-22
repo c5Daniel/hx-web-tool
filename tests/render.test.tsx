@@ -7,10 +7,12 @@ import { describe, expect, it } from 'vitest';
 import App from '../App';
 import BleApp from '../BleApp';
 import { BlePanel } from '../components/panels/BlePanel';
+import { TimelineChart } from '../components/panels/UplinkTimeline';
 import { BleLink } from '../hooks/useBleStatus';
 import { I18nProvider } from '../i18n';
 import { Tab } from '../types';
 import { decodeBleIdentity, decodeBleStatus } from '../utils/bleStatus';
+import { timelineRows } from '../utils/ops/uplinkTimeline';
 import { h } from './mockLink';
 
 const TABS: Tab[] = ['dashboard', 'link', 'config', 'lora', 'passthrough', 'factory', 'ota', 'tools'];
@@ -42,6 +44,31 @@ describe('App', () => {
     html = render(<App />);
     expect(html).toContain('NTN2 modem AT command (0x9E40)');
     expect(html).not.toMatch(/\{(?:mod|cmd|len|data)\}/);
+  });
+
+  it('draws the dual-ID timeline in send order, with an empty modem column', () => {
+    localStorage.setItem('hx-lang', 'zh-TW');
+    const t0 = new Date(2026, 11, 22, 14, 0, 0, 120).getTime();
+    const it0 = { rep: 1, who: 'ID1', imsi: '240075909003538', label: 'CP-X-1-01-ID1', bytes: 239, tStart: t0, tDone: t0 + 412, fragments: 2, tFree: t0 + 21_300, result: 'Completed' };
+    const it1 = { ...it0, who: 'ID2', label: 'CP-X-1-02-ID2', tStart: t0 + 900, tDone: t0 + 1300, tFree: null, result: null };
+    const rows = timelineRows([it0, it1], { matches: [{ times: [t0 + 11_880], judged: true }, { times: [], judged: true }], unmatched: 0 });
+    const html = render(<TimelineChart rows={rows} receipts />);
+    expect(html).toContain('逐筆時序（依送出順序）');
+    expect(html.indexOf('CP-X-1-01-ID1')).toBeLessThan(html.indexOf('CP-X-1-02-ID2'));
+    expect(html).toContain('14:00:00.120');
+    expect(html).toContain('14:00:12');
+    expect(html).toContain('沒到');
+    expect(html).not.toMatch(/dtl\.[a-z]/);
+  });
+
+  it('leaves the receipt columns out of the dual-module card\'s timeline', () => {
+    localStorage.setItem('hx-lang', 'zh-TW');
+    const t0 = new Date(2026, 11, 22, 15, 0, 0, 0).getTime();
+    const rows = timelineRows([{ rep: 1, who: 'NTN1', imsi: '240075909003538', label: 'W-D0-1-01-N1', bytes: 450, tStart: t0, tDone: t0 + 480, fragments: 4, tFree: null, result: null }], null);
+    const html = render(<TimelineChart rows={rows} receipts={false} />);
+    expect(html).toContain('MCU 收完 → 雲端收到（NTN1）');
+    expect(html).toContain('未對帳');
+    expect(html).not.toContain('回條');
   });
 
   it('has no Bluetooth page in it', () => {

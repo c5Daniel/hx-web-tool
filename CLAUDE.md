@@ -74,8 +74,37 @@ read-back verification. Deliberate differences, keep them listed here:
   repo's `ttool/dual_uplink_test.py` (0xC400 = 1 → 0xEA7D free → 0xC550, then
   the same for NTN2, payload per `docs/DUAL_UPLINK_TEST_PLAN.md` 1.4; or, in
   single mode, the same per round through NTN1 or NTN2 only), without
-  the script's RRC / AcT checks or CSV output. It sets `0xC400` back to the
-  value it read when it is done, even after a failure.
+  the script's RRC / AcT checks or its CSV set. It sets `0xC400` back to the
+  value it read when it is done, even after a failure. Its record is shown
+  with the shared per-upload timeline described under the dual-ID card,
+  without the receipt columns (this card does not poll for them).
+- The dual-ID cross uplink card (`utils/ops/dualIdUplink.ts`, link tab, after
+  the dual-module card) has no ttool command either. It drives **two dongles
+  on one bus** by switching `client.unit` per upload (id A → id B per round,
+  or one id only), with no `0xC400` and no engineering mode; the IMSI comes
+  from `0xEB00`, not `AT+CIMI`, so it works on firmware without `0x9C40`.
+  While waiting for a station's `0xEA7D` it also polls every station with an
+  uplink in flight and reads that station's `0xF060`/`0xF061` on its first
+  Free read (server-ACK / VPN build). Payload size is capped at 450 bytes
+  (`DUAL_ID_MAX_PAYLOAD_BYTES`, user's call) and defaults to 239
+  (`DUAL_ID_A2_MAX_BYTES`, noted beside the field, not enforced): the A2
+  dongles' `0xC550` window refused a fragment at `0xC640` (exception `0x02`,
+  2026-12-22). It puts `client.unit` back when done,
+  even after a failure, without touching the session's unit id. Built for the
+  2026-12 experiment with two old Compal RMM-T1 dongles (ids 1 / 2); the
+  user's call is that its results are not evidence about the nRF9151.
+- Both uplink test cards keep a record that accumulates across clicks until
+  "clear", drawn as a per-upload timeline in send order
+  (`components/panels/UplinkTimeline.tsx`, data in
+  `utils/ops/uplinkTimeline.ts`, each card's items mapped to `TimelineItem`
+  with `who` = `NTN1`/`NTN2` or `ID1`/`ID2`): Host send = before the first fragment, MCU
+  received = after the last fragment's ACK, modem sent left empty (not
+  readable over Modbus: the nRF9151's `OK_sent` is only in the MCU console;
+  user's call to leave it blank),
+  cloud received from a pasted cloud forwarding log (`reconcile_cloud.py`'s
+  line format), matched by the payload's `<label>-<HHMMSSmmm>-` head, read
+  as PC local time; CSV download. Only the dual-ID card has the receipt
+  (`0xEA7D` Free) marker and result column.
 
 Register addresses come from the firmware repo's `docs/NTN_MODBUS_SPEC.md`;
 when a register changes there, change `utils/registers.ts` and the op that uses

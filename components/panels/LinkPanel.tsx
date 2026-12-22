@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Gateway } from '../../hooks/useGateway';
 import { useI18n } from '../../i18n';
 import { asciiPreview, DownlinkResult, hexToBytes, LoraReply, NtnModule, UPLINK_MAX_PAYLOAD_BYTES } from '../../utils/ntnCodec';
@@ -11,8 +11,10 @@ import {
   DualUplinkItem,
   dualUplinkLabel,
   dualUplinkPayload,
-  hhmmssmmm,
 } from '../../utils/ops/dualUplink';
+import { DUAL_ID_A2_MAX_BYTES, DUAL_ID_MAX_PAYLOAD_BYTES, dualIdLabel, dualIdUplink, DualIdUplinkItem } from '../../utils/ops/dualIdUplink';
+import { fromDualId, fromDualModule } from '../../utils/ops/uplinkTimeline';
+import { UplinkTimeline } from './UplinkTimeline';
 import { NTN_AT_DEFAULT_WAIT_S } from '../../utils/registers';
 import { DashboardCard } from '../DashboardCard';
 import { Button, Checkbox, Field, Hint, Result, Select, TextArea, TextInput } from '../controls';
@@ -173,6 +175,8 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const [imsi, setImsi] = useState<Partial<Record<NtnModule, string>>>({});
   const [items, setItems] = useState<DualUplinkItem[]>([]);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [record, setRecord] = useState(0);
+  const timeline = useMemo(() => fromDualModule(items), [items]);
 
   const modules: NtnModule[] = target === 'dual' ? [1, 2] : [target];
   const sendLabel = target === 'dual' ? t('dul.send') : t('dul.sendOne', { mod: `NTN${target}` });
@@ -191,8 +195,8 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   }
 
   const doSend = async () => {
-    setItems([]);
     setOutcome(null);
+    const base = items;
     const sent: DualUplinkItem[] = [];
     const r = await gw.run(sendLabel, (ctx) =>
       dualUplink(ctx, {
@@ -206,7 +210,7 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
         imsi,
         onItem: (it) => {
           sent.push(it);
-          setItems([...sent]);
+          setItems([...base, ...sent]);
         },
       }),
     );
@@ -221,9 +225,10 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
     );
   };
 
-  const clock = (ms: number) => {
-    const s = hhmmssmmm(ms);
-    return `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4, 6)}.${s.slice(6)}`;
+  const doClear = () => {
+    setItems([]);
+    setOutcome(null);
+    setRecord((n) => n + 1);
   };
 
   return (
@@ -273,21 +278,164 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
         <Button variant="secondary" onClick={() => setImsi({})} disabled={!imsi[1] && !imsi[2]}>
           {t('dul.reimsi')}
         </Button>
+        <Button variant="secondary" onClick={doClear} disabled={!!gw.busy || !items.length}>
+          {t('dtl.clear')}
+        </Button>
       </div>
       <OutcomeView outcome={outcome} />
-      {items.length > 0 && (
-        <Result tone="ok" mono>
-          {items
-            .map((it, i) => {
-              const line = `NTN${it.module}  ${it.label}  ${it.bytes} B  ${t('dul.start')} ${clock(it.tStart)}  ${t('dul.done')} ${clock(it.tDone)}  (${it.fragments} frag)`;
-              const prev = items[i - 1];
-              const delta = it.module === 2 && prev?.module === 1 && prev.rep === it.rep ? `  Δ ${((it.tStart - prev.tStart) / 1000).toFixed(3)} s` : '';
-              return line + delta;
-            })
-            .join('\n')}
-        </Result>
-      )}
+      <UplinkTimeline key={record} items={timeline} receipts={false} csvPrefix="dual-ul" />
       <Hint>{t('dul.hint')}</Hint>
+    </DashboardCard>
+  );
+};
+
+type DidTarget = 'cross' | 'a' | 'b';
+/** Default label prefix per target (CP = the Compal RMM-T1 dongles this card was built for). */
+const DID_PREFIX: Record<DidTarget, string> = { cross: 'CP-X', a: 'CP-A', b: 'CP-B' };
+
+/**
+ * Two dongles on one bus, told apart by station id: one click sends id A,
+ * then id B, per round (or one chosen id only), each with its own IMSI from
+ * 0xEB00. Polls every station with an uplink in flight and reads its
+ * 0xF060/0xF061 when its 0xEA7D frees (server-ACK mode).
+ */
+const DualIdUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
+  const { t } = useI18n();
+  const idle = gw.connected && !gw.busy;
+
+  const [target, setTarget] = useState<DidTarget>('cross');
+  const [idA, setIdA] = useState(1);
+  const [idB, setIdB] = useState(2);
+  const [prefix, setPrefix] = useState(DID_PREFIX.cross);
+  const [rep, setRep] = useState(1);
+  const [rounds, setRounds] = useState(1);
+  const [size, setSize] = useState(DUAL_ID_A2_MAX_BYTES);
+  const [deltaS, setDeltaS] = useState(0);
+  const [freeWaitS, setFreeWaitS] = useState(660);
+  const [waitLast, setWaitLast] = useState(true);
+  const [imsi, setImsi] = useState<Record<number, string>>({});
+  const [items, setItems] = useState<DualIdUplinkItem[]>([]);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [record, setRecord] = useState(0);
+  const timeline = useMemo(() => fromDualId(items), [items]);
+
+  const units = target === 'cross' ? [idA, idB] : [target === 'a' ? idA : idB];
+  const sendLabel = target === 'cross' ? t('did.send', { a: idA, b: idB }) : t('did.sendOne', { id: units[0] });
+
+  const changeTarget = (next: DidTarget) => {
+    if (Object.values(DID_PREFIX).includes(prefix)) setPrefix(DID_PREFIX[next]);
+    setTarget(next);
+  };
+
+  let inputError: string | null = null;
+  if (target === 'cross' && idA === idB) inputError = t('did.sameId');
+  else if (size > DUAL_ID_MAX_PAYLOAD_BYTES) inputError = t('did.tooBig', { max: DUAL_ID_MAX_PAYLOAD_BYTES });
+  else {
+    try {
+      dualUplinkPayload('0'.repeat(15), dualIdLabel(prefix, rep + rounds - 1, units.length, Math.max(idA, idB)), size, Date.now());
+    } catch (e) {
+      inputError = (e as Error).message;
+    }
+  }
+
+  const doSend = async () => {
+    setOutcome(null);
+    const base = items;
+    const sent: DualIdUplinkItem[] = [];
+    const r = await gw.run(sendLabel, (ctx) =>
+      dualIdUplink(ctx, {
+        units,
+        sizeBytes: size,
+        prefix,
+        rep,
+        rounds,
+        deltaS,
+        freeWaitS,
+        waitLast,
+        imsi,
+        onItem: (it) => {
+          if (!sent.includes(it)) sent.push(it);
+          setItems([...base, ...sent.map((x) => ({ ...x }))]);
+        },
+      }),
+    );
+    if (sent.length) setRep(sent[sent.length - 1].rep + 1);
+    if (!r.ok) return setOutcome(failure(r, t));
+    setImsi((prev) => ({ ...prev, ...r.value.imsi }));
+    const open = sent.filter((it) => it.tFree === null).length;
+    setOutcome(open ? { tone: 'warn', text: t('did.sentOpen', { n: sent.length, open }) } : { tone: 'ok', text: t('did.sent', { n: sent.length }) });
+  };
+
+  const doClear = () => {
+    setItems([]);
+    setOutcome(null);
+    setRecord((n) => n + 1);
+  };
+  const idInput = (value: number, set: (v: number) => void) => (
+    <TextInput type="number" min={1} max={247} value={value} onChange={(e) => set(Math.min(247, Math.max(1, Math.floor(Number(e.target.value)) || 1)))} />
+  );
+
+  return (
+    <DashboardCard title={t('did.title')} accent="amber" className="lg:col-span-2">
+      <div className="flex flex-wrap items-end gap-4">
+        <Field label={t('did.target')} className="w-44">
+          <Select value={target} onChange={(e) => changeTarget(e.target.value as DidTarget)}>
+            <option value="cross">{t('did.target.cross')}</option>
+            <option value="a">{t('did.target.a')}</option>
+            <option value="b">{t('did.target.b')}</option>
+          </Select>
+        </Field>
+        <Field label={t('did.idA')} className="w-20">
+          {idInput(idA, setIdA)}
+        </Field>
+        <Field label={t('did.idB')} className="w-20">
+          {idInput(idB, setIdB)}
+        </Field>
+        <Field label={t('dul.prefix')} className="w-32">
+          <TextInput value={prefix} onChange={(e) => setPrefix(e.target.value.trim())} spellCheck={false} />
+        </Field>
+        <Field label={t('dul.rep')} className="w-24">
+          <TextInput type="number" min={1} value={rep} onChange={(e) => setRep(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Field label={t('dul.rounds')} className="w-24">
+          <TextInput type="number" min={1} value={rounds} onChange={(e) => setRounds(Math.max(1, Math.floor(Number(e.target.value)) || 1))} />
+        </Field>
+        <Field label={t('dul.size')} hint={t('did.sizeA2', { max: DUAL_ID_A2_MAX_BYTES })} className="w-32">
+          <TextInput type="number" min={1} max={DUAL_ID_MAX_PAYLOAD_BYTES} value={size} onChange={(e) => setSize(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Field label={t('did.delta')} className="w-28">
+          <TextInput
+            type="number"
+            min={0}
+            step={0.5}
+            value={deltaS}
+            disabled={target !== 'cross'}
+            onChange={(e) => setDeltaS(Math.max(0, Number(e.target.value) || 0))}
+          />
+        </Field>
+        <Field label={t('dul.freeWait')} className="w-32">
+          <TextInput type="number" min={1} value={freeWaitS} onChange={(e) => setFreeWaitS(Math.max(1, Number(e.target.value) || 1))} />
+        </Field>
+        <Checkbox label={t('did.waitLast')} checked={waitLast} onChange={setWaitLast} />
+      </div>
+      {inputError && <div className="mt-1 text-xs text-red-400">{inputError}</div>}
+      <div className="mt-3 text-xs text-slate-400 font-mono">
+        {[idA, idB].map((u) => `ID ${u} IMSI: ${imsi[u] ?? t('did.imsiAuto')}`).join(' · ')}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button onClick={() => void doSend()} disabled={!idle || !!inputError || !prefix}>
+          {sendLabel}
+        </Button>
+        <Button variant="secondary" onClick={() => setImsi({})} disabled={!Object.keys(imsi).length}>
+          {t('dul.reimsi')}
+        </Button>
+        <Button variant="secondary" onClick={doClear} disabled={!!gw.busy || !items.length}>
+          {t('dtl.clear')}
+        </Button>
+      </div>
+      <OutcomeView outcome={outcome} />
+      <UplinkTimeline key={record} items={timeline} receipts csvPrefix="dual-id" />
+      <Hint>{t('did.hint')}</Hint>
     </DashboardCard>
   );
 };
@@ -443,6 +591,7 @@ export const LinkPanel: React.FC<{ gw: Gateway }> = ({ gw }) => {
       </DashboardCard>
 
       <DualUplinkCard gw={gw} />
+      <DualIdUplinkCard gw={gw} />
       <NtnAtCard gw={gw} module={1} />
       <NtnAtCard gw={gw} module={2} />
     </div>
