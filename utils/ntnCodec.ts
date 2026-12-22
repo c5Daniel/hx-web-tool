@@ -28,6 +28,12 @@ export const ntnMailboxOffset = (module: NtnModule): number => (module === 2 ? N
 export const UPLINK_HOLDING_ADDR = 0xc550;
 export const MODULE_STATUS_ADDR = 0xea71;
 export const MODULE_STATUS_ONLINE = 0x001f;
+/**
+ * Also taken as online by the uplink gate: what the old Compal RMM-T1 dongles of the
+ * 2026-12 dual-ID test report when up (bits 5-6 set besides 0-4). Temporary, user's call.
+ */
+export const MODULE_STATUS_ONLINE_RMMT1 = 0x007f;
+export const moduleStatusOnline = (v: number): boolean => v === MODULE_STATUS_ONLINE || v === MODULE_STATUS_ONLINE_RMMT1;
 export const UPLINK_STATUS_ADDR = 0xea7d;
 export const PASSWORD_LOGIN_ADDR = 0x0000;
 export const PASSWORD_CHANGE_ADDR = 0x0004;
@@ -152,13 +158,14 @@ export async function passwordChange(client: ModbusClient, current: Uint8Array, 
 
 // ---- uplink ------------------------------------------------------------------------
 
-/** Host gate: 0xEA71 must be 0x001F (unless linkGate is false), then 0xEA7D must be Free (0). */
+/** Host gate: 0xEA71 must be 0x001F or 0x007F (unless linkGate is false), then 0xEA7D must be Free (0). */
 export async function ensureUplinkReady(client: ModbusClient, log: Log, linkGate = true): Promise<void> {
   if (linkGate) {
     const ea71 = (await client.readInput(MODULE_STATUS_ADDR, 1, 'read 0xEA71 module status'))[0];
-    log(`[ul] EA71=0x${hex4(ea71)} (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
-    if (ea71 !== MODULE_STATUS_ONLINE) {
-      throw new UplinkNotReady(`0xEA71=0x${hex4(ea71)} not online (need 0x${hex4(MODULE_STATUS_ONLINE)})`);
+    const need = `0x${hex4(MODULE_STATUS_ONLINE)} or 0x${hex4(MODULE_STATUS_ONLINE_RMMT1)}`;
+    log(`[ul] EA71=0x${hex4(ea71)} (need ${need})`);
+    if (!moduleStatusOnline(ea71)) {
+      throw new UplinkNotReady(`0xEA71=0x${hex4(ea71)} not online (need ${need})`);
     }
   }
   const ea7d = (await client.readInput(UPLINK_STATUS_ADDR, 1, 'read 0xEA7D uplink status'))[0];

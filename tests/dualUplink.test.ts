@@ -52,6 +52,15 @@ describe('ul --route (0xC400 on the uplink card)', () => {
     link.done();
   });
 
+  it('takes 0xEA71 = 0x007F (old RMM-T1 dongle) as online, and still refuses other values', async () => {
+    const ok = new MockLink([LOGIN, read(4, 0xea71, [0x7f]), read(4, 0xea7d, [0]), AB]);
+    expect((await sendUplink(opContext(ok), asciiBytes('AB'), false)).fragments).toHaveLength(1);
+    ok.done();
+    const bad = new MockLink([LOGIN, read(4, 0xea71, [0x3f])]);
+    await expect(sendUplink(opContext(bad), asciiBytes('AB'), false)).rejects.toThrow(/0x003F not online \(need 0x001F or 0x007F\)/);
+    bad.done();
+  });
+
   it('does not touch 0xC400 when left alone', async () => {
     const link = new MockLink([LOGIN, read(4, 0xea71, [0x1f]), read(4, 0xea7d, [0]), AB]);
     expect((await sendUplink(opContext(link), asciiBytes('AB'), false)).route).toBeNull();
