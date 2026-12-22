@@ -27,7 +27,10 @@ codes may still carry it.
 2. `utils/modbusRtu.ts`, `utils/ntnCodec.ts`, `utils/registers.ts`,
    `utils/ops/*` are plain TypeScript: no React, no DOM. Every ttool `cmd_*`
    flow is one async function in `utils/ops/` taking an `OpContext`.
-3. `hooks/useGateway.ts` is the only hook with serial state. `run(label, op)`
+3. `hooks/useGateway.ts` is the only hook with Modbus serial state. The one
+   other serial user is `hooks/useConsoleCapture.ts`: a second, read-only
+   `SerialTransport` on the gateway's console port (COM17 on the DK), owned
+   by the dual-module uplink card and closed when it unmounts. `run(label, op)`
    runs one operation at a time (busy lock + per-transaction mutex in
    `ModbusClient`), logs, and maps errors. Panels call `gw.run(...)` and never
    reach the transport, except the passthrough terminal via `sendRaw` /
@@ -76,8 +79,34 @@ read-back verification. Deliberate differences, keep them listed here:
   single mode, the same per round through NTN1 or NTN2 only), without
   the script's RRC / AcT checks or its CSV set. It sets `0xC400` back to the
   value it read when it is done, even after a failure. Its record is shown
-  with the shared per-upload timeline described under the dual-ID card,
-  without the receipt columns (this card does not poll for them).
+  with the shared per-upload timeline described below. It can also capture
+  the gateway console (`utils/consoleLog.ts`, the console half of the
+  script's Tracker): per upload the first `Modbus uplink #N: decoded` line of
+  the same module and byte count after its start, then `Sending`, the
+  module's `OK` / `OK_sent` / `OK_ERROR` (RX log names the port `NTN`, the
+  uplink lines `NTN1`) and the verdict line. Times are each line's own log
+  stamp moved onto the PC clock by the smallest `pc - log` seen, the uplinks'
+  ACK lines (`ntn_modbus: TX` vs `tDone`) included; lines arrive up to ~0.9 s
+  late in bursts (measured), so arrival times are not used. A log-clock jump
+  over 5 s starts a new offset. Verified on the DK 2026-12-22 (VPN, NTN1 and
+  NTN2 one upload each). It also runs a registration and signal watch
+  (`utils/ops/regWatch.ts`): `AT%%XMONITOR` (doubled `%`, sent verbatim) to
+  both modules through `0x9C40` / `0x9E40` every N s (default 10,
+  `pollEveryS`) in the op's waits only, plus `watchAfterS` (default 60) after
+  the last upload. One reply gives registration, TAC, cell, AcT, band,
+  EARFCN, RSRP (index − 141 dBm, checked against CESQ) and SNR (index − 24 dB,
+  Nordic's definition, unverified on this module firmware — keep it labelled
+  so). A module that answers XMONITOR with ERROR is asked `AT+CEREG?` for the
+  rest of the run; `cesq` (default off) adds `AT+CESQ` for RSRQ. A `0x06`
+  (module busy) or no reply is recorded, not failed. Each upload row carries
+  its module's latest reading at or before its Host send; the signal is
+  drawn by `components/panels/SignalChart.tsx`, one chart per measure (never
+  two y-scales), sharing the PC time axis. With the console attached it adds the firmware's own link-monitor
+  lines (`ntn_boot: <NTN|NTN2> link: CNWSTA not registered`, RF restart,
+  reconnect complete), which come only every 60 s. Each upload row is marked
+  when its module had a not-registered span during its flight (to the end of
+  its cloud second, else its receipt, else send + 120 s). An OK closing such a
+  query's reply is not taken as the uplink's ESOSEND OK.
 - The dual-ID cross uplink card (`utils/ops/dualIdUplink.ts`, link tab, after
   the dual-module card) has no ttool command either. It drives **two dongles
   on one bus** by switching `client.unit` per upload (id A → id B per round,
@@ -98,13 +127,21 @@ read-back verification. Deliberate differences, keep them listed here:
   (`components/panels/UplinkTimeline.tsx`, data in
   `utils/ops/uplinkTimeline.ts`, each card's items mapped to `TimelineItem`
   with `who` = `NTN1`/`NTN2` or `ID1`/`ID2`): Host send = before the first fragment, MCU
-  received = after the last fragment's ACK, modem sent left empty (not
-  readable over Modbus: the nRF9151's `OK_sent` is only in the MCU console;
-  user's call to leave it blank),
+  received = after the last fragment's ACK, handed to modem = the nRF9151's
+  `OK_sent` (it passed the data to its modem; NOT the modem transmitting,
+  which is up to the modem and not observable, user's correction
+  2026-12-22; never label it "modem sent"), only in the MCU console, so
+  filled from the console capture on the dual-module card, blank otherwise,
   cloud received from a pasted cloud forwarding log (`reconcile_cloud.py`'s
   line format), matched by the payload's `<label>-<HHMMSSmmm>-` head, read
-  as PC local time; CSV download. Only the dual-ID card has the receipt
-  (`0xEA7D` Free) marker and result column.
+  as PC local time and taken as truncated to the second (an assumption), so
+  host→cloud is a range over that second (`hostCloudRange()`), its lower end
+  raised to handed-to-modem / MCU received, never a bare difference: with
+  sub-second TN uplinks a bare difference went negative (2026-12-22);
+  pastes add up (an identical line counts once, "clear
+  text" empties only the box); CSV download. Only the dual-ID card has the receipt
+  (`0xEA7D` Free) marker and result column by itself; the dual-module card
+  shows them when the console supplied a verdict.
 
 Register addresses come from the firmware repo's `docs/NTN_MODBUS_SPEC.md`;
 when a register changes there, change `utils/registers.ts` and the op that uses

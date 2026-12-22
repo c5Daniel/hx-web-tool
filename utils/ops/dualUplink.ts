@@ -14,6 +14,8 @@ import { asciiBytes, NtnModule, UPLINK_MAX_PAYLOAD_BYTES, UPLINK_STATUS_ADDR, Up
 import { ROUTE_ADDR } from '../registers';
 import { checkCancelled, enableEngmode, login, OpContext, sleep } from './context';
 import { ntnAtSend } from './ntnAt';
+import { ModbusException } from '../modbusRtu';
+import { emptySample, ModSample, ModWho, parseCereg, parseCesq, parseXmonitor } from './regWatch';
 
 export const DUAL_UL_DEFAULT_BYTES = 450;
 const FREE_POLL_MS = 100;
@@ -42,6 +44,19 @@ export interface DualUplinkOpts {
   now?: () => number;
   /** Called after each upload, so the caller shows progress and keeps what was sent if a later round fails. */
   onItem?: (item: DualUplinkItem) => void;
+  /**
+   * Query both modules (0x9C40 / 0x9E40) this often while the test runs, in its
+   * waits; 0 / absent = never. AT%%XMONITOR (registration + signal); a module
+   * that answers it with ERROR is asked AT+CEREG? instead for the rest of the
+   * run. A module busy with its own AT command (exception 0x06) or silent is
+   * recorded as such, not failed.
+   */
+  pollEveryS?: number;
+  /** Also ask AT+CESQ after each query, for RSRQ (one more AT round trip per module). */
+  cesq?: boolean;
+  /** After the last upload, keep querying for this long (the modem may still hold data). */
+  watchAfterS?: number;
+  onSample?: (sample: ModSample) => void;
 }
 
 export interface DualUplinkItem {
@@ -100,11 +115,12 @@ async function readImsi(ctx: OpContext, module: NtnModule): Promise<string> {
   return imsi;
 }
 
-/** Poll 0xEA7D until Free (it follows the module 0xC400 selects). */
-async function waitFree(ctx: OpContext, module: NtnModule, waitS: number): Promise<void> {
+/** Poll 0xEA7D until Free (it follows the module 0xC400 selects); `idle` runs between polls. */
+async function waitFree(ctx: OpContext, module: NtnModule, waitS: number, idle?: () => Promise<void>): Promise<void> {
   const deadline = Date.now() + waitS * 1000;
   for (;;) {
     checkCancelled(ctx);
+    await idle?.();
     const v = (await ctx.client.readInput(UPLINK_STATUS_ADDR, 1, `0xEA7D (route NTN${module})`))[0];
     if (v === 0) return;
     if (Date.now() >= deadline) {
@@ -116,8 +132,117 @@ async function waitFree(ctx: OpContext, module: NtnModule, waitS: number): Promi
   }
 }
 
+const QUERY_REPLY_WAIT_S = 3;
+/** Sent verbatim: the nRF9151 needs the doubled % through 0x9C40 / 0x9E40 (plan 4.2.1). */
+export const XMONITOR_CMD = 'AT%%XMONITOR';
+
+/** One AT command through a module's passthrough: its reply text, or why there is none (busy, silent). */
+async function atQuery(ctx: OpContext, module: NtnModule, cmd: string): Promise<{ text: string } | { error: string }> {
+  try {
+    const reply = await ntnAtSend(ctx, cmd, { read: true, waitS: QUERY_REPLY_WAIT_S, crlf: true, module });
+    return reply ? { text: reply.text } : { error: 'no reply' };
+  } catch (e) {
+    if (e instanceof ModbusException && e.code === 0x06) return { error: 'busy (0x06)' };
+    throw e;
+  }
+}
+
+const unparsed = (text: string) => `unparsed: ${text.trim().slice(0, 40)}`;
+
+/**
+ * One module query: AT%%XMONITOR (or AT+CEREG? when `xmon` is false), then
+ * AT+CESQ when `cesq`. Never throws for a busy or silent module.
+ * `xmonRefused`: the module answered XMONITOR with ERROR, and AT+CEREG? was
+ * asked in its place.
+ */
+export async function queryModule(
+  ctx: OpContext,
+  module: NtnModule,
+  opts: { xmon: boolean; cesq: boolean },
+  now: () => number = Date.now,
+): Promise<{ sample: ModSample; xmonRefused: boolean }> {
+  const who: ModWho = module === 2 ? 'NTN2' : 'NTN1';
+  let sample: ModSample | null = null;
+  let xmonRefused = false;
+  if (opts.xmon) {
+    const r = await atQuery(ctx, module, XMONITOR_CMD);
+    const t = now();
+    if ('error' in r) sample = emptySample(t, who, 'xmon', r.error);
+    else {
+      const x = parseXmonitor(r.text);
+      if (x) sample = { ...emptySample(t, who, 'xmon', null), ...x };
+      else if (/\bERROR\b/.test(r.text)) xmonRefused = true;
+      else sample = emptySample(t, who, 'xmon', unparsed(r.text));
+    }
+  }
+  if (!sample) {
+    const r = await atQuery(ctx, module, 'AT+CEREG?');
+    const t = now();
+    const c = 'text' in r ? parseCereg(r.text) : null;
+    const line = 'text' in r ? (/\+CEREG:[^\r\n]*/.exec(r.text)?.[0] ?? '') : '';
+    sample = c
+      ? { ...emptySample(t, who, 'cereg', null), ...c, raw: line }
+      : emptySample(t, who, 'cereg', 'error' in r ? r.error : unparsed(r.text));
+  }
+  if (opts.cesq) {
+    const r = await atQuery(ctx, module, 'AT+CESQ');
+    const c = 'text' in r ? parseCesq(r.text) : null;
+    if (c) {
+      sample.rsrq = c.rsrq;
+      sample.cesqRsrp = c.rsrp;
+      sample.rsrp ??= c.rsrp;
+      sample.raw = sample.raw ? `${sample.raw} | ${c.raw}` : c.raw;
+    } else {
+      const why = 'error' in r ? r.error : unparsed(r.text);
+      sample.raw = `${sample.raw}${sample.raw ? ' | ' : ''}CESQ ${why}`;
+    }
+  }
+  return { sample, xmonRefused };
+}
+
+/** One line for the log: `NTN1 XMONITOR 5 act 14 tac 0BD8 ci 0030DFD8 rsrp -123 snr -6`. */
+export function sampleLogText(s: ModSample): string {
+  const head = `${s.who} ${s.src === 'xmon' ? 'XMONITOR' : 'CEREG'} ${s.stat ?? s.error}`;
+  const cell = s.tac ? ` act ${s.act} tac ${s.tac} ci ${s.ci}` : '';
+  const sig = [
+    s.rsrp !== null ? ` rsrp ${s.rsrp}` : '',
+    s.snr !== null ? ` snr ${s.snr}` : '',
+    s.rsrq !== null ? ` rsrq ${s.rsrq}` : '',
+  ].join('');
+  return head + cell + sig;
+}
+
 export async function dualUplink(ctx: OpContext, opts: DualUplinkOpts): Promise<DualUplinkResult> {
   const now = opts.now ?? Date.now;
+  const everyMs = Math.max(0, (opts.pollEveryS ?? 0) * 1000);
+  let pollDue = 0;
+  /** Modules that answered XMONITOR with ERROR: asked AT+CEREG? from then on. */
+  const noXmon = new Set<NtnModule>();
+  /** Both modules' query when due (checked in every wait). */
+  const pollModules = async () => {
+    if (!everyMs || now() < pollDue) return;
+    pollDue = now() + everyMs;
+    for (const m of [1, 2] as NtnModule[]) {
+      const { sample, xmonRefused } = await queryModule(ctx, m, { xmon: !noXmon.has(m), cesq: !!opts.cesq }, now);
+      if (xmonRefused) {
+        noXmon.add(m);
+        ctx.log(`[dual-ul] NTN${m} answered ${XMONITOR_CMD} with ERROR; asking AT+CEREG? from now on`, true);
+      }
+      ctx.log(`[dual-ul] ${sampleLogText(sample)}`);
+      opts.onSample?.(sample);
+    }
+  };
+  /** Sleep in short steps, querying the modules when due. */
+  const wait = async (ms: number) => {
+    const until = now() + ms;
+    for (;;) {
+      checkCancelled(ctx);
+      await pollModules();
+      const left = until - now();
+      if (left <= 0) return;
+      await sleep(ctx, Math.min(left, 200));
+    }
+  };
   await login(ctx);
   const modules = opts.modules?.length ? opts.modules : ([1, 2] as NtnModule[]);
   const imsi: Partial<Record<NtnModule, string>> = { ...opts.imsi };
@@ -146,11 +271,11 @@ export async function dualUplink(ctx: OpContext, opts: DualUplinkOpts): Promise<
         // Δ only means something when NTN2 follows NTN1 in the same round.
         if (m === 2 && t1Start !== null && opts.deltaS > 0) {
           const left = t1Start + opts.deltaS * 1000 - now();
-          if (left > 0) await sleep(ctx, left);
+          if (left > 0) await wait(left);
         }
         await enableEngmode(ctx);
         await ctx.client.writeSingle(ROUTE_ADDR, m, `uplink route 0xC400 = ${m}`);
-        await waitFree(ctx, m, opts.freeWaitS);
+        await waitFree(ctx, m, opts.freeWaitS, pollModules);
         const label = dualUplinkLabel(opts.prefix, rep, j + 1, m);
         const tStart = now();
         const payload = dualUplinkPayload(imsi[m]!, label, opts.sizeBytes, tStart);
@@ -166,6 +291,11 @@ export async function dualUplink(ctx: OpContext, opts: DualUplinkOpts): Promise<
         }
         if (m === 1) t1Start = tStart;
       }
+    }
+    const watchS = opts.watchAfterS ?? 0;
+    if (everyMs && watchS > 0) {
+      ctx.log(`[dual-ul] last upload sent; querying the modules for ${watchS} s more`);
+      await wait(watchS * 1000);
     }
   } finally {
     try {

@@ -13,8 +13,13 @@ import {
   dualUplinkPayload,
 } from '../../utils/ops/dualUplink';
 import { DUAL_ID_A2_MAX_BYTES, DUAL_ID_MAX_PAYLOAD_BYTES, dualIdLabel, dualIdUplink, DualIdUplinkItem } from '../../utils/ops/dualIdUplink';
-import { fromDualId, fromDualModule } from '../../utils/ops/uplinkTimeline';
-import { UplinkTimeline } from './UplinkTimeline';
+import { fromDualId, fromDualModule, withConsole } from '../../utils/ops/uplinkTimeline';
+import { analyzeConsole, consoleLogText, droppedMessages } from '../../utils/consoleLog';
+import { ModSample } from '../../utils/ops/regWatch';
+import { downloadText, stampedName } from '../download';
+import { setDebugConsole } from '../../utils/ops/config';
+import { CONSOLE_SILENT_MS, useConsoleCapture } from '../../hooks/useConsoleCapture';
+import { RegWatchData, UplinkTimeline } from './UplinkTimeline';
 import { NTN_AT_DEFAULT_WAIT_S } from '../../utils/registers';
 import { DashboardCard } from '../DashboardCard';
 import { Button, Checkbox, Field, Hint, Result, Select, TextArea, TextInput } from '../controls';
@@ -176,7 +181,22 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
   const [items, setItems] = useState<DualUplinkItem[]>([]);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [record, setRecord] = useState(0);
-  const timeline = useMemo(() => fromDualModule(items), [items]);
+  const [pollEveryS, setPollEveryS] = useState(10);
+  const [cesq, setCesq] = useState(false);
+  const [watchAfterS, setWatchAfterS] = useState(60);
+  const [samples, setSamples] = useState<ModSample[]>([]);
+  const con = useConsoleCapture(gw.settings.driver);
+  const [conOutcome, setConOutcome] = useState<Outcome | null>(null);
+  const { timeline, regEvents } = useMemo(() => {
+    const base = fromDualModule(items);
+    const a = analyzeConsole(base, con.lines);
+    return { timeline: base.map((it, i) => withConsole(it, a.uplinks[i])), regEvents: a.events };
+    // con.version marks new console lines (con.lines is the same array, appended to).
+  }, [items, con.version]);
+  const reg = useMemo<RegWatchData | undefined>(
+    () => (pollEveryS > 0 || samples.length || regEvents.length ? { samples, events: regEvents, everyS: pollEveryS } : undefined),
+    [samples, regEvents, pollEveryS],
+  );
 
   const modules: NtnModule[] = target === 'dual' ? [1, 2] : [target];
   const sendLabel = target === 'dual' ? t('dul.send') : t('dul.sendOne', { mod: `NTN${target}` });
@@ -208,6 +228,10 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
         deltaS,
         freeWaitS,
         imsi,
+        pollEveryS,
+        cesq,
+        watchAfterS,
+        onSample: (smp) => setSamples((prev) => [...prev, smp]),
         onItem: (it) => {
           sent.push(it);
           setItems([...base, ...sent]);
@@ -229,7 +253,25 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
     setItems([]);
     setOutcome(null);
     setRecord((n) => n + 1);
+    setSamples([]);
+    con.clear();
   };
+
+  const doConsoleOn = async () => {
+    const r = await gw.run(t('con.enable'), (ctx) => setDebugConsole(ctx, true));
+    setConOutcome(r.ok ? null : failure(r, t));
+  };
+
+  const doConsoleLog = () => downloadText(stampedName('console', 'log'), consoleLogText(con.lines) + '\r\n');
+
+  const conError = con.error
+    ? con.error.startsWith('lost:')
+      ? t('con.lost', { msg: con.error.slice(5) })
+      : t('con.failed', { msg: con.error.replace(/^failed:/, '') })
+    : null;
+  const conSilent = con.open && con.count === 0 && con.openedAt !== null && Date.now() - con.openedAt > CONSOLE_SILENT_MS;
+  const lastLine = con.lines.length ? con.lines[con.lines.length - 1].text : '';
+  const dropped = useMemo(() => droppedMessages(con.lines), [con.lines, con.version]);
 
   return (
     <DashboardCard title={t('dul.title')} accent="amber" className="lg:col-span-2">
@@ -266,6 +308,21 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
         <Field label={t('dul.freeWait')} className="w-32">
           <TextInput type="number" min={1} value={freeWaitS} onChange={(e) => setFreeWaitS(Math.max(1, Number(e.target.value) || 1))} />
         </Field>
+        <Field label={t('dul.poll')} className="w-40">
+          <TextInput type="number" min={0} value={pollEveryS} onChange={(e) => setPollEveryS(Math.max(0, Math.floor(Number(e.target.value)) || 0))} />
+        </Field>
+        <Field label={t('dul.watchAfter')} className="w-36">
+          <TextInput
+            type="number"
+            min={0}
+            value={watchAfterS}
+            disabled={pollEveryS === 0}
+            onChange={(e) => setWatchAfterS(Math.max(0, Math.floor(Number(e.target.value)) || 0))}
+          />
+        </Field>
+        <div className="pb-2">
+          <Checkbox label={t('dul.cesq')} checked={cesq} onChange={setCesq} disabled={pollEveryS === 0} />
+        </div>
       </div>
       {sizeError && <div className="mt-1 text-xs text-red-400">{sizeError}</div>}
       <div className="mt-3 text-xs text-slate-400 font-mono">
@@ -283,7 +340,35 @@ const DualUplinkCard: React.FC<{ gw: Gateway }> = ({ gw }) => {
         </Button>
       </div>
       <OutcomeView outcome={outcome} />
-      <UplinkTimeline key={record} items={timeline} receipts={false} csvPrefix="dual-ul" />
+      <div className="mt-4 rounded-md border border-slate-700 p-3 space-y-2">
+        <div className="flex flex-wrap gap-3">
+          {con.open ? (
+            <Button variant="secondary" onClick={() => void con.disconnect()}>
+              {t('con.disconnect')}
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => void con.connect()}>
+              {t('con.connect')}
+            </Button>
+          )}
+          <Button variant="secondary" onClick={() => void doConsoleOn()} disabled={!idle}>
+            {t('con.enable')}
+          </Button>
+          <Button variant="secondary" onClick={doConsoleLog} disabled={!con.lines.length}>
+            {t('con.download')}
+          </Button>
+        </div>
+        <div className="text-xs text-slate-400 font-mono break-all">
+          {con.open ? t('con.on', { n: con.count }) : t('con.off')}
+          {lastLine && <div className="truncate text-slate-500">{t('con.last', { line: lastLine })}</div>}
+        </div>
+        {dropped > 0 && <div className="text-xs text-amber-400">{t('con.dropped', { n: dropped })}</div>}
+        {conSilent && <div className="text-xs text-amber-400">{t('con.silent', { s: Math.round(CONSOLE_SILENT_MS / 1000) })}</div>}
+        {conError && <div className="text-xs text-red-400">{conError}</div>}
+        <OutcomeView outcome={conOutcome} />
+        <Hint>{t('con.hint')}</Hint>
+      </div>
+      <UplinkTimeline key={record} items={timeline} receipts={false} csvPrefix="dual-ul" reg={reg} />
       <Hint>{t('dul.hint')}</Hint>
     </DashboardCard>
   );

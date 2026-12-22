@@ -7,11 +7,13 @@ import { describe, expect, it } from 'vitest';
 import App from '../App';
 import BleApp from '../BleApp';
 import { BlePanel } from '../components/panels/BlePanel';
+import { SignalChart } from '../components/panels/SignalChart';
 import { TimelineChart } from '../components/panels/UplinkTimeline';
 import { BleLink } from '../hooks/useBleStatus';
 import { I18nProvider } from '../i18n';
 import { Tab } from '../types';
 import { decodeBleIdentity, decodeBleStatus } from '../utils/bleStatus';
+import { emptySample, regSpans } from '../utils/ops/regWatch';
 import { timelineRows } from '../utils/ops/uplinkTimeline';
 import { h } from './mockLink';
 
@@ -39,6 +41,8 @@ describe('App', () => {
     expect(html).toContain('讀 0x9C41/0x9C42');
     expect(html).toContain('NTN2 模組 AT 指令 (0x9E40)');
     expect(html).toContain('讀 0x9E41/0x9E42');
+    expect(html).toContain('連接 console 埠（COM17）');
+    expect(html).toContain('console：未連接');
     expect(html).not.toMatch(/\{(?:mod|cmd|len|data)\}/);
     localStorage.setItem('hx-lang', 'en');
     html = render(<App />);
@@ -69,6 +73,30 @@ describe('App', () => {
     expect(html).toContain('MCU 收完 → 雲端收到（NTN1）');
     expect(html).toContain('未對帳');
     expect(html).not.toContain('回條');
+  });
+
+  it('draws the signal charts and the at-send column from module queries', () => {
+    localStorage.setItem('hx-lang', 'zh-TW');
+    const t0 = new Date(2026, 11, 22, 15, 0, 0, 0).getTime();
+    const item = { rep: 1, who: 'NTN1', imsi: '240075909003538', label: 'W-D0-1-01-N1', bytes: 450, tStart: t0, tDone: t0 + 480, fragments: 4, tFree: null, result: null };
+    const samples = [
+      { ...emptySample(t0 - 5000, 'NTN1', 'xmon', null), stat: 5, act: 14, rsrp: -123, snr: -3 },
+      { ...emptySample(t0 - 4900, 'NTN2', 'xmon', null), stat: 5, act: 14, rsrp: -118, snr: 1 },
+      { ...emptySample(t0 + 5000, 'NTN1', 'xmon', null), stat: 2 },
+      { ...emptySample(t0 + 5100, 'NTN2', 'xmon', 'busy (0x06)') },
+      { ...emptySample(t0 + 15000, 'NTN1', 'xmon', null), stat: 5, act: 14, rsrp: -125, snr: -5 },
+    ];
+    const spans = regSpans(samples, []);
+    const chart = render(<SignalChart samples={samples} items={[item]} spans={spans} everyS={10} />);
+    expect(chart).toContain('訊號強度（每 10 秒查一次');
+    expect(chart).toContain('RSRP（dBm）');
+    expect(chart).toContain('SNR（dB，換算未驗證）');
+    expect(chart).not.toContain('RSRQ（dB');
+    expect(chart).toContain('15:00:00');
+    expect(chart).not.toMatch(/sig\.[a-z]/);
+    const html = render(<TimelineChart rows={timelineRows([item], null, spans, samples)} receipts={false} />);
+    expect(html).toContain('送出時 RSRP／SNR');
+    expect(html).toContain('-123 / -3');
   });
 
   it('has no Bluetooth page in it', () => {

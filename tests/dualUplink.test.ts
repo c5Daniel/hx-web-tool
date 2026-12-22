@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { appendCrc } from '../utils/modbusRtu';
 import { asciiBytes, bytesToWords, uplinkWireBytes } from '../utils/ntnCodec';
-import { dualUplink, dualUplinkLabel, dualUplinkPayload, hhmmssmmm, parseCimi } from '../utils/ops/dualUplink';
+import { dualUplink, dualUplinkLabel, dualUplinkPayload, hhmmssmmm, parseCimi, queryModule } from '../utils/ops/dualUplink';
 import { sendUplink, UPLINK_ROUTE } from '../utils/ops/link';
 import { MockLink, opContext, Step } from './mockLink';
 
@@ -28,6 +28,8 @@ const ENG = fc06(0xffd0, 0xaa55);
 const IMSI1 = '240075909003538';
 const IMSI2 = '240075909399111';
 const T0 = new Date(2026, 11, 11, 14, 5, 9, 7).getTime();
+/** An AT reply as its mailbox words (odd byte counts padded with 0x00). */
+const replyWords = (text: string) => bytesToWords(asciiBytes(text.length % 2 ? text + '\0' : text));
 
 describe('ul --route (0xC400 on the uplink card)', () => {
   const AB = fc10(0xc550, bytesToWords(asciiBytes('4142\r\n')));
@@ -192,6 +194,71 @@ describe('dual uplink', () => {
     expect(r.imsi).toEqual({ 2: IMSI2 });
     expect(r.items.map((i) => i.label)).toEqual(['T-1-01-N2', 'T-2-01-N2']);
     expect(r.routeRestored).toBe(0);
+  });
+
+  it('queries both modules with AT%%XMONITOR in its waits, recording a busy module instead of failing', async () => {
+    const size = 45;
+    const text = '%XMONITOR: 5,"","","90198","0BD8",14,255,"0030DFD8",32,229001,18,21,"1001"\r\nOK\r\n';
+    const words = replyWords(text);
+    const exc = (addr: number, words: number[]): Step => ({
+      expect: fc10(addr, words).expect,
+      reply: appendCrc(new Uint8Array([1, 0x90, 0x06])),
+    });
+    const cmd = bytesToWords(asciiBytes('AT%%XMONITOR\r\n'));
+    const link = new MockLink([
+      LOGIN,
+      ENG,
+      read(3, 0xc400, [0]),
+      ENG,
+      fc06(0xc400, 1),
+      // first wait: the query is due
+      LOGIN,
+      fc10(0x9c40, cmd),
+      read(4, 0x9c41, [words.length]),
+      read(4, 0x9c41, [words.length]),
+      read(4, 0x9c42, words),
+      LOGIN,
+      exc(0x9e40, cmd), // NTN2 busy with its own AT command
+      read(4, 0xea7d, [0]),
+      read(4, 0xea7d, [0]),
+      fc10(0xc550, bytesToWords(uplinkWireBytes(dualUplinkPayload(IMSI1, dualUplinkLabel('T', 1, 1, 1), size, T0), false))),
+      ENG,
+      fc06(0xc400, 0),
+    ]);
+    const seen: string[] = [];
+    const r = await dualUplink(opContext(link), {
+      sizeBytes: size,
+      prefix: 'T',
+      rep: 1,
+      modules: [1],
+      deltaS: 0,
+      freeWaitS: 5,
+      imsi: { 1: IMSI1 },
+      now: () => T0, // the clock stands still: the query is due once only
+      pollEveryS: 10,
+      watchAfterS: 0,
+      onSample: (c) => seen.push(`${c.who}:${c.src}:${c.stat ?? c.error}:${c.act ?? ''}:${c.rsrp ?? ''}:${c.snr ?? ''}`),
+    });
+    link.done();
+    expect(seen).toEqual(['NTN1:xmon:5:14:-123:-3', 'NTN2:xmon:busy (0x06):::']);
+    expect(r.items).toHaveLength(1);
+  });
+
+  it('falls back to AT+CEREG? when a module answers XMONITOR with ERROR, and adds AT+CESQ when asked', async () => {
+    const steps = (cmd: string, text: string): Step[] => {
+      const w = replyWords(text);
+      return [LOGIN, fc10(0x9e40, bytesToWords(asciiBytes(`${cmd}\r\n`))), read(4, 0x9e41, [w.length]), read(4, 0x9e41, [w.length]), read(4, 0x9e42, w)];
+    };
+    const link = new MockLink([
+      ...steps('AT%%XMONITOR', 'ERROR\r\n'),
+      ...steps('AT+CEREG?', '+CEREG: 5,5,"0BD8","0030DFD8",14\r\nOK\r\n'),
+      ...steps('AT+CESQ', '+CESQ: 99,99,255,255,6,14\r\nOK\r\n'),
+    ]);
+    const { sample, xmonRefused } = await queryModule(opContext(link), 2, { xmon: true, cesq: true }, () => T0);
+    link.done();
+    expect(xmonRefused).toBe(true);
+    expect(sample).toMatchObject({ who: 'NTN2', src: 'cereg', stat: 5, act: 14, rsrp: -127, rsrq: -17, cesqRsrp: -127, snr: null, error: null });
+    expect(sample.raw).toBe('+CEREG: 5,5,"0BD8","0030DFD8",14 | +CESQ: 99,99,255,255,6,14');
   });
 
   it('restores 0xC400 when a module never frees', async () => {
