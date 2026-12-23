@@ -41,18 +41,18 @@ describe('registration watch', () => {
     expect(
       parseXmonitor('%XMONITOR: 5,"","","46692","2E19",7,3,"034B2F17",36,1750,60,15,"0000","11100000","11100000","01001001",2,1,1,1\r\n\r\nOK\r\n'),
     ).toEqual({
-      stat: 5, tac: '2E19', ci: '034B2F17', act: 7, band: 3, earfcn: 1750, pci: 36, rsrp: -81, snr: -9,
+      stat: 5, plmn: '46692', tac: '2E19', ci: '034B2F17', act: 7, band: 3, earfcn: 1750, pci: 36, rsrp: -81, snr: -9,
       raw: '%XMONITOR: 5,"","","46692","2E19",7,3,"034B2F17",36,1750,60,15,"0000","11100000","11100000","01001001",2,1,1,1',
     });
     // NTN1 on the satellite (AcT 14), 2026-12-03.
     const sat = parseXmonitor('%XMONITOR: 5,"","","90198","0BD8",14,255,"0030DFD8",32,229001,14,18,"1001","11100000","00111000","11100000",6,1,8,16\r\nOK\r\n')!;
-    expect({ ...sat, raw: '' }).toEqual({ stat: 5, tac: '0BD8', ci: '0030DFD8', act: 14, band: 255, earfcn: 229001, pci: 32, rsrp: -127, snr: -6, raw: '' });
+    expect({ ...sat, raw: '' }).toEqual({ stat: 5, plmn: '90198', tac: '0BD8', ci: '0030DFD8', act: 14, band: 255, earfcn: 229001, pci: 32, rsrp: -127, snr: -6, raw: '' });
     // 2026-12-22 16:1x through ttool ntn-at, both modules on the satellite, NTN2 on another TAC / cell.
     expect(parseXmonitor('%XMONITOR: 5,"","","90198","0BB9",14,255,"00019259",1,228871,14,22,"1001","11100000","00111000","01011111",8,1,8,16\r\nOK\r\n')).toMatchObject({
-      stat: 5, tac: '0BB9', ci: '00019259', act: 14, pci: 1, earfcn: 228871, rsrp: -127, snr: -2,
+      stat: 5, plmn: '90198', tac: '0BB9', ci: '00019259', act: 14, band: 255, pci: 1, earfcn: 228871, rsrp: -127, snr: -2,
     });
     // Not registered: the status alone.
-    expect(parseXmonitor('%XMONITOR: 2\r\nOK\r\n')).toMatchObject({ stat: 2, tac: '', act: null, rsrp: null, snr: null });
+    expect(parseXmonitor('%XMONITOR: 2\r\nOK\r\n')).toMatchObject({ stat: 2, plmn: '', tac: '', act: null, band: null, rsrp: null, snr: null });
     // Unknown RSRP / SNR indexes.
     expect(parseXmonitor('%XMONITOR: 5,"","","90198","0BD8",14,255,"0030DFD8",32,229001,255,127')).toMatchObject({ rsrp: null, snr: null });
     expect(parseXmonitor('ERROR\r\n')).toBeNull();
@@ -104,12 +104,15 @@ describe('registration watch', () => {
     const samples = [smp(0, 'NTN1', 5), smp(10, 'NTN1', 5), smp(20, 'NTN1', 2), smp(30, 'NTN1', null, 'busy (0x06)')];
     const events: RegEvent[] = [{ t: at(25), who: 'NTN1', kind: 'dereg' }];
     expect(regChanges(samples, events).map((c) => ('event' in c ? c.event.kind : c.sample.stat ?? c.sample.error))).toEqual([5, 2, 'dereg', 'busy (0x06)']);
+    // A band or PLMN change alone is listed too.
+    const b = [{ ...samples[0], band: 255 }, { ...samples[1], band: 3 }, { ...samples[1], t: at(15), band: 3, plmn: '46692' }];
+    expect(regChanges(b, [])).toHaveLength(3);
     const csv = regCsv(samples, events).trim().split('\r\n');
-    expect(csv[0]).toBe('t_pc,module,source,stat,registered,tac,cell_id,act,band,earfcn,pci,rsrp_dbm,snr_db,rsrq_db,cesq_rsrp_dbm,error,raw');
+    expect(csv[0]).toBe('t_pc,module,source,stat,registered,plmn,tac,cell_id,act,band,earfcn,pci,rsrp_dbm,snr_db,rsrq_db,cesq_rsrp_dbm,error,raw');
     expect(csv).toHaveLength(6);
-    expect(csv[3]).toBe('2026-12-22 15:00:20.000,NTN1,cereg,2,0,0BD8,0030DFD8,14,,,,,,,,,');
-    expect(csv[4]).toBe('2026-12-22 15:00:25.000,NTN1,console:dereg,,,,,,,,,,,,,,');
-    const x = regCsv([{ ...emptySample(at(1), 'NTN2', 'xmon', null), stat: 5, act: 14, band: 255, earfcn: 229001, pci: 32, rsrp: -123, snr: -3, raw: '%XMONITOR: 5,"",""' }], []);
-    expect(x.trim().split('\r\n')[1]).toBe('2026-12-22 15:00:01.000,NTN2,xmonitor,5,1,,,14,255,229001,32,-123,-3,,,,"%XMONITOR: 5,"""","""""');
+    expect(csv[3]).toBe('2026-12-22 15:00:20.000,NTN1,cereg,2,0,,0BD8,0030DFD8,14,,,,,,,,,');
+    expect(csv[4]).toBe('2026-12-22 15:00:25.000,NTN1,console:dereg,,,,,,,,,,,,,,,');
+    const x = regCsv([{ ...emptySample(at(1), 'NTN2', 'xmon', null), stat: 5, plmn: '90198', act: 14, band: 255, earfcn: 229001, pci: 32, rsrp: -123, snr: -3, raw: '%XMONITOR: 5,"",""' }], []);
+    expect(x.trim().split('\r\n')[1]).toBe('2026-12-22 15:00:01.000,NTN2,xmonitor,5,1,90198,,,14,255,229001,32,-123,-3,,,,"%XMONITOR: 5,"""","""""');
   });
 });

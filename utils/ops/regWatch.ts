@@ -28,6 +28,8 @@ export interface ModSample {
   src: 'xmon' | 'cereg';
   /** <stat>, or null when there was no usable reply. */
   stat: number | null;
+  /** <plmn> (MCC+MNC), XMONITOR only. */
+  plmn: string;
   tac: string;
   ci: string;
   /** <AcT>: 14 = NTN (satellite), 7 LTE-M / 9 NB-IoT = TN. */
@@ -51,7 +53,7 @@ export interface ModSample {
 
 /** A sample with every field empty, for a failed query. */
 export function emptySample(t: number, who: ModWho, src: ModSample['src'], error: string | null): ModSample {
-  return { t, who, src, stat: null, tac: '', ci: '', act: null, band: null, earfcn: null, pci: null, rsrp: null, snr: null, rsrq: null, cesqRsrp: null, raw: '', error };
+  return { t, who, src, stat: null, plmn: '', tac: '', ci: '', act: null, band: null, earfcn: null, pci: null, rsrp: null, snr: null, rsrq: null, cesqRsrp: null, raw: '', error };
 }
 
 export type RegEventKind = 'dereg' | 'rfRestart' | 'rfOk' | 'reconnected';
@@ -121,6 +123,7 @@ export function rsrqDb(idx: number | null): number | null {
 
 export interface Xmonitor {
   stat: number;
+  plmn: string;
   tac: string;
   ci: string;
   act: number | null;
@@ -147,6 +150,7 @@ export function parseXmonitor(text: string): Xmonitor | null {
   if (stat === null) return null;
   return {
     stat,
+    plmn: f[3] ?? '',
     tac: f[4] ?? '',
     ci: f[7] ?? '',
     act: int(f[5]),
@@ -241,12 +245,12 @@ export function spansIn(spans: RegSpan[], who: string, t0: number, t1: number): 
   return spans.filter((s) => s.who === who && s.from <= t1 && (s.to ?? Infinity) >= t0);
 }
 
-/** What to list: every console event, the first sample per module and every sample whose state changed. */
+/** What to list: every console event, the first sample per module and every sample whose registration, PLMN, cell, AcT or band changed. */
 export function regChanges(samples: ModSample[], events: RegEvent[]): ({ t: number; who: ModWho } & ({ sample: ModSample } | { event: RegEvent }))[] {
   const rows: ({ t: number; who: ModWho } & ({ sample: ModSample } | { event: RegEvent }))[] = [];
   const last = new Map<ModWho, string>();
   for (const s of [...samples].sort((a, b) => a.t - b.t)) {
-    const key = s.stat === null ? `err:${s.error}` : `${s.stat}|${s.tac}|${s.ci}|${s.act}`;
+    const key = s.stat === null ? `err:${s.error}` : `${s.stat}|${s.plmn}|${s.tac}|${s.ci}|${s.act}|${s.band}`;
     if (last.get(s.who) === key) continue;
     last.set(s.who, key);
     rows.push({ t: s.t, who: s.who, sample: s });
@@ -263,7 +267,7 @@ function stamp(ms: number | null): string {
 }
 
 const REG_CSV_COLS = [
-  't_pc', 'module', 'source', 'stat', 'registered', 'tac', 'cell_id', 'act', 'band', 'earfcn', 'pci',
+  't_pc', 'module', 'source', 'stat', 'registered', 'plmn', 'tac', 'cell_id', 'act', 'band', 'earfcn', 'pci',
   'rsrp_dbm', 'snr_db', 'rsrq_db', 'cesq_rsrp_dbm', 'error', 'raw',
 ];
 
@@ -275,7 +279,7 @@ export function regCsv(samples: ModSample[], events: RegEvent[]): string {
       s.t,
       [
         stamp(s.t), s.who, s.src === 'xmon' ? 'xmonitor' : 'cereg', n(s.stat), s.stat === null ? '' : ceregRegistered(s.stat) ? '1' : '0',
-        s.tac, s.ci, n(s.act), n(s.band), n(s.earfcn), n(s.pci), n(s.rsrp), n(s.snr), n(s.rsrq), n(s.cesqRsrp), s.error ?? '', s.raw,
+        s.plmn, s.tac, s.ci, n(s.act), n(s.band), n(s.earfcn), n(s.pci), n(s.rsrp), n(s.snr), n(s.rsrq), n(s.cesqRsrp), s.error ?? '', s.raw,
       ],
     ]),
     ...events.map((e): [number, string[]] => [e.t, [stamp(e.t), e.who, `console:${e.kind}`, ...REG_CSV_COLS.slice(3).map(() => '')]]),

@@ -93,7 +93,7 @@ read-back verification. Deliberate differences, keep them listed here:
   (`utils/ops/regWatch.ts`): `AT%%XMONITOR` (doubled `%`, sent verbatim) to
   both modules through `0x9C40` / `0x9E40` every N s (default 10,
   `pollEveryS`) in the op's waits only, plus `watchAfterS` (default 60) after
-  the last upload. One reply gives registration, TAC, cell, AcT, band,
+  the last upload. One reply gives registration, PLMN, TAC, cell, AcT, band,
   EARFCN, RSRP (index − 141 dBm, checked against CESQ) and SNR (index − 24 dB,
   Nordic's definition, unverified on this module firmware — keep it labelled
   so). A module that answers XMONITOR with ERROR is asked `AT+CEREG?` for the

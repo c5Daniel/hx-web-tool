@@ -318,7 +318,14 @@ const RegList: React.FC<{ reg: RegWatchData; csvPrefix: string }> = ({ reg, csvP
     const s = c.sample;
     if (s.stat === null) return [t('reg.err', { err: s.error ?? '' }), false];
     const ok = s.stat === 1 || s.stat === 5;
-    const detail = s.tac ? `・${t('reg.detail', { tac: s.tac, ci: s.ci, act: s.act ?? '—' })}` : '';
+    const detail = [
+      s.plmn ? `PLMN ${s.plmn}` : '',
+      s.tac ? t('reg.detail', { tac: s.tac, ci: s.ci, act: s.act ?? '—' }) : '',
+      s.band !== null ? `band ${s.band}` : '',
+    ]
+      .filter(Boolean)
+      .map((x) => `・${x}`)
+      .join('');
     const sig = sigText(s);
     return [`${t(ok ? 'reg.ok' : 'reg.notOk', { stat: s.stat })}${detail}${sig ? `・${sig}` : ''}`, !ok];
   };

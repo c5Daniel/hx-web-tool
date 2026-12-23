@@ -247,7 +247,7 @@ export const en: Record<keyof typeof zhTW, string> = {
   'sig.hint':
     'RSRP = index − 141 dBm (as AT+CESQ, checked); SNR = index − 24 dB, Nordic\'s definition, not checked against this NTN module firmware; RSRQ = index × 0.5 − 20 dB, only with AT+CESQ ticked. Every value is what the module reported at the query, about one every {s} s, not the signal at the moment of transmission; the table\'s "RSRP / SNR at send" is the module\'s latest query before the send.',
   'reg.title': 'Registration changes (modules queried every {s} s, plus the firmware\'s console events)',
-  'reg.summary': '{n} queries; not-registered stretches seen by the queries: NTN1 {n1}, NTN2 {n2}. Only queries whose registration or cell changed are listed; every query\'s signal is in the chart above and the CSV.',
+  'reg.summary': '{n} queries; not-registered stretches seen by the queries: NTN1 {n1}, NTN2 {n2}. Only queries whose registration, PLMN, cell, AcT or band changed are listed; every query\'s signal is in the chart above and the CSV.',
   'reg.col.time': 'Time',
   'reg.col.mod': 'Module',
   'reg.col.src': 'Source',
