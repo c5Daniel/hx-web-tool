@@ -8,7 +8,7 @@ import App from '../App';
 import BleApp from '../BleApp';
 import { BlePanel } from '../components/panels/BlePanel';
 import { SignalChart } from '../components/panels/SignalChart';
-import { TimelineChart } from '../components/panels/UplinkTimeline';
+import { senderColors, TimelineChart } from '../components/panels/UplinkTimeline';
 import { BleLink } from '../hooks/useBleStatus';
 import { I18nProvider } from '../i18n';
 import { Tab } from '../types';
@@ -97,6 +97,16 @@ describe('App', () => {
     const html = render(<TimelineChart rows={timelineRows([item], null, spans, samples)} receipts={false} />);
     expect(html).toContain('送出時 RSRP／SNR');
     expect(html).toContain('-123 / -3');
+  });
+
+  it('keeps each module\'s timeline color when it runs alone', () => {
+    const both = senderColors(['NTN1', 'NTN2']);
+    expect(senderColors(['NTN2'])('NTN2')).toBe(both('NTN2'));
+    expect(senderColors(['NTN1'])('NTN1')).toBe(both('NTN1'));
+    expect(both('NTN1')).not.toBe(both('NTN2'));
+    expect(senderColors(['ID2'])('ID2')).toBe(both('NTN2'));
+    const other = senderColors(['ID5', 'ID7']); // any two station ids: sorted order
+    expect([other('ID5'), other('ID7')]).toEqual([both('NTN1'), both('NTN2')]);
   });
 
   it('has no Bluetooth page in it', () => {

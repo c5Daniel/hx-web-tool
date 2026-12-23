@@ -28,6 +28,18 @@ import { Outcome, OutcomeView } from './outcome';
 // over Modbus, so it has no segment of its own.
 
 const UNIT_COLORS = ['#38bdf8', '#fbbf24']; // sky-400, amber-400
+/** Fixed slots, so a run with one module keeps that module's color (NTN2 alone stays amber). */
+const FIXED_SLOT: Record<string, number> = { NTN1: 0, NTN2: 1, ID1: 0, ID2: 1 };
+
+/**
+ * Each sender's color: NTN1 / ID1 sky, NTN2 / ID2 amber. Other station ids (the
+ * dual-ID card can use any two) fall back to their sorted order.
+ */
+export function senderColors(whos: string[]): (who: string) => string {
+  const senders = [...new Set(whos)].sort();
+  const fixed = senders.every((w) => w in FIXED_SLOT);
+  return (who) => UNIT_COLORS[(fixed ? (FIXED_SLOT[who] ?? 0) : Math.max(0, senders.indexOf(who))) % UNIT_COLORS.length];
+}
 const HOST_COLOR = '#e2e8f0'; // slate-200
 const MODEM_COLOR = '#64748b'; // slate-500
 const STEPS = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600];
@@ -52,7 +64,7 @@ export const TimelineChart: React.FC<{ rows: TimelineRow[]; receipts: boolean }>
   const { t } = useI18n();
   const [ref, width] = useWidth();
   const senders = [...new Set(rows.map((r) => r.item.who))].sort();
-  const color = (who: string) => UNIT_COLORS[senders.indexOf(who) % UNIT_COLORS.length];
+  const color = senderColors(senders);
   const withReceipts = receipts || rows.some((r) => r.item.result !== null);
   const withModem = rows.some((r) => r.tModem !== null);
   const withReg = rows.some((r) => r.unreg !== null);
